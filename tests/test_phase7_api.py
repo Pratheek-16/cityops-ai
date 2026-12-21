@@ -1,0 +1,104 @@
+"""Unit & integration tests for Phase 7: FastAPI endpoints, JWT RBAC, bbox, HITL resume."""
+
+import asyncio
+from pathlib import Path
+
+import httpx
+
+from services.api.main import create_app
+
+
+def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
+    app = create_app(database_url=f"sqlite:///{tmp_path / 'api_test.db'}")
+
+    async def _run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            assert (await client.get("/health")).status_code == 200
+            assert (await client.get("/metrics")).status_code == 200
+            assert len((await client.get("/geo/wards")).json()["features"]) == 12
+            assert len((await client.get("/geo/sensitive-places")).json()) == 15
+            assert len((await client.get("/sensors")).json()) == 60
+
+            viewer_tok = (
+                await client.post(
+                    "/auth/login",
+                    json={"email": "viewer@cityops.local", "password": "viewer-dev-password"},
+                )
+            ).json()["access_token"]
+            op_tok = (
+                await client.post(
+                    "/auth/login",
+                    json={"email": "operator@cityops.local", "password": "operator-dev-password"},
+                )
+            ).json()["access_token"]
+            admin_tok = (
+                await client.post(
+                    "/auth/login",
+                    json={"email": "admin@cityops.local", "password": "admin-dev-password"},
+                )
+            ).json()["access_token"]
+
+            resp = await client.post(
+                "/complaints",
+                json={
+                    "text": "Strong gas leak smell near Madhapur market!",
+                    "latitude": 17.3730,
+                    "longitude": 78.5365,
+                },
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["priority"] == "P1"
+            assert body["interrupted"] is True
+            ticket_id = body["ticket_id"]
+            incident_id = body["incident_id"]
+
+            bbox_res = await client.get("/incidents?bbox=78.40,17.30,78.60,17.50")
+            assert bbox_res.status_code == 200
+            assert any(i["incident_id"] == incident_id for i in bbox_res.json())
+
+            detail = await client.get(f"/incidents/{incident_id}")
+            assert detail.status_code == 200
+            assert len(detail.json()["reports"]) == 1
+
+            r_forbidden = await client.post(
+                f"/reviews/{ticket_id}/decision",
+                json={"decision": "approved"},
+                headers={"Authorization": f"Bearer {viewer_tok}"},
+            )
+            assert r_forbidden.status_code == 403
+
+            r_ok = await client.post(
+                f"/reviews/{ticket_id}/decision",
+                json={"decision": "approved"},
+                headers={"Authorization": f"Bearer {op_tok}"},
+            )
+            assert r_ok.status_code == 200
+            assert r_ok.json()["status"] == "dispatched"
+
+            pol_res = await client.post(
+                "/policies",
+                json={
+                    "policy_id": "POL-TEST-01",
+                    "title": "Test Policy",
+                    "department": "roads_transport",
+                    "section": "Sec 9.9",
+                    "effective_date": "2026-01-01",
+                    "content": "Test road policy.",
+                },
+                headers={"Authorization": f"Bearer {admin_tok}"},
+            )
+            assert pol_res.status_code == 200
+            assert pol_res.json()["status"] == "reindexed"
+
+            b_res = await client.post(
+                "/briefings/generate",
+                headers={"Authorization": f"Bearer {op_tok}"},
+            )
+            assert b_res.status_code == 200
+            b_date = b_res.json()["briefing_date"]
+            assert (await client.get(f"/briefings/{b_date}/download?fmt=html")).status_code == 200
+            assert (await client.get(f"/briefings/{b_date}/download?fmt=pdf")).status_code == 200
+
+    asyncio.run(_run())

@@ -1,0 +1,122 @@
+[
+  {
+    "place_id": "SP01",
+    "name": "King George Hospital",
+    "place_type": "hospital",
+    "ward_id": "W01",
+    "latitude": 17.7045,
+    "longitude": 83.2975
+  },
+  {
+    "place_id": "SP02",
+    "name": "St. Aloysius Anglo Indian High School",
+    "place_type": "school",
+    "ward_id": "W01",
+    "latitude": 17.712,
+    "longitude": 83.304
+  },
+  {
+    "place_id": "SP03",
+    "name": "Apollo Health City Visakhapatnam",
+    "place_type": "hospital",
+    "ward_id": "W02",
+    "latitude": 17.724,
+    "longitude": 83.318
+  },
+  {
+    "place_id": "SP04",
+    "name": "MVP Public School",
+    "place_type": "school",
+    "ward_id": "W04",
+    "latitude": 17.734,
+    "longitude": 83.307
+  },
+  {
+    "place_id": "SP05",
+    "name": "Gajuwaka Fire Station",
+    "place_type": "fire_station",
+    "ward_id": "W10",
+    "latitude": 17.692,
+    "longitude": 83.22
+  },
+  {
+    "place_id": "SP06",
+    "name": "Andhra Medical College",
+    "place_type": "hospital",
+    "ward_id": "W05",
+    "latitude": 17.709,
+    "longitude": 83.31
+  },
+  {
+    "place_id": "SP07",
+    "name": "Maddilapalem Municipal School",
+    "place_type": "school",
+    "ward_id": "W02",
+    "latitude": 17.726,
+    "longitude": 83.318
+  },
+  {
+    "place_id": "SP08",
+    "name": "Care Hospital Ramnagar",
+    "place_type": "hospital",
+    "ward_id": "W07",
+    "latitude": 17.721,
+    "longitude": 83.292
+  },
+  {
+    "place_id": "SP09",
+    "name": "Chinmaya Mission School",
+    "place_type": "school",
+    "ward_id": "W08",
+    "latitude": 17.73,
+    "longitude": 83.326
+  },
+  {
+    "place_id": "SP10",
+    "name": "Anakapalli Government Hospital",
+    "place_type": "hospital",
+    "ward_id": "W11",
+    "latitude": 17.685,
+    "longitude": 83.01
+  },
+  {
+    "place_id": "SP11",
+    "name": "Madhurawada Fire Station",
+    "place_type": "fire_station",
+    "ward_id": "W12",
+    "latitude": 17.805,
+    "longitude": 83.352
+  },
+  {
+    "place_id": "SP12",
+    "name": "Gitam Institute Academy",
+    "place_type": "school",
+    "ward_id": "W12",
+    "latitude": 17.78,
+    "longitude": 83.358
+  },
+  {
+    "place_id": "SP13",
+    "name": "NAD Government Hospital",
+    "place_type": "hospital",
+    "ward_id": "W11",
+    "latitude": 17.752,
+    "longitude": 83.23
+  },
+  {
+    "place_id": "SP14",
+    "name": "Rushikonda Primary School",
+    "place_type": "school",
+    "ward_id": "W09",
+    "latitude": 17.79,
+    "longitude": 83.382
+  },
+  {
+    "place_id": "SP15",
+    "name": "SevenHills Hospital",
+    "place_type": "hospital",
+    "ward_id": "W04",
+    "latitude": 17.79,
+    "longitude": 83.348
+  }
+]

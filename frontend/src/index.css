@@ -1,0 +1,68 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    @apply bg-light-background text-light-on-background font-body antialiased;
+  }
+
+  h1, h2, h3, h4 {
+    @apply font-headline tracking-tight;
+  }
+}
+
+.civic-card {
+  @apply bg-light-surface border border-light-outline-variant rounded-2xl;
+}
+
+.civic-well {
+  @apply bg-light-surface-container-low border border-light-outline-variant rounded-xl;
+}
+
+.input-field {
+  @apply bg-light-surface border border-light-outline-variant rounded-lg px-3 py-2 text-xs text-light-on-surface placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-light-primary/20 focus:border-light-primary transition duration-150;
+}
+
+.btn-primary {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-light-primary hover:bg-[#5B21B6] text-white text-xs font-semibold px-4 py-2 transition duration-150 disabled:opacity-45 disabled:cursor-not-allowed;
+}
+
+.btn-dark {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-light-secondary hover:bg-slate-800 text-white text-xs font-semibold px-4 py-2 transition duration-150 disabled:opacity-45 disabled:cursor-not-allowed;
+}
+
+.btn-ghost {
+  @apply inline-flex items-center justify-center gap-1.5 rounded-full bg-light-surface hover:bg-light-surface-container border border-light-outline-variant text-light-on-surface text-xs font-semibold px-3.5 py-2 transition duration-150 disabled:opacity-45 disabled:cursor-not-allowed;
+}
+
+.leaflet-container {
+  width: 100%;
+  height: 100%;
+  background: #f1f5f9;
+}
+
+.leaflet-tooltip {
+  background: #ffffff !important;
+  color: #0f172a !important;
+  border: 1px solid #e2e8f0 !important;
+  border-radius: 8px !important;
+  box-shadow: 0 10px 25px -5px rgba(15, 23, 42, 0.12) !important;
+  font-family: "Instrument Sans", sans-serif !important;
+  font-size: 11px !important;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.5);
+}

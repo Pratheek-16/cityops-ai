@@ -1,0 +1,11 @@
+{
+  "eval_count": 100,
+  "rules": {
+    "agreement": 1.0,
+    "p1_recall": 1.0
+  },
+  "ml_gbm": {
+    "agreement": 0.97,
+    "p1_recall": 0.9355
+  }
+}

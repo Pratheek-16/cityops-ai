@@ -1,0 +1,28 @@
+{
+  "title": "CityOps AI — System Overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Complaints Ingested (Total)",
+      "type": "stat",
+      "targets": [{"expr": "cityops_complaints_total", "refId": "A"}],
+      "gridPos": {"x": 0, "y": 0, "w": 6, "h": 4}
+    },
+    {
+      "id": 2,
+      "title": "Human Review Decisions (Total)",
+      "type": "stat",
+      "targets": [{"expr": "cityops_reviews_total", "refId": "A"}],
+      "gridPos": {"x": 6, "y": 0, "w": 6, "h": 4}
+    },
+    {
+      "id": 3,
+      "title": "Complaint Ingestion Rate (1m)",
+      "type": "timeseries",
+      "targets": [{"expr": "rate(cityops_complaints_total[1m])", "refId": "A"}],
+      "gridPos": {"x": 0, "y": 4, "w": 12, "h": 8}
+    }
+  ]
+}

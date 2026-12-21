@@ -1,0 +1,925 @@
+"""FastAPI application for CityOps AI with WebSocket live feed, RBAC, and OpenAPI docs."""
+
+import json
+import re
+import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from fastapi import (
+    Depends,
+    FastAPI,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Response,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+
+from data.generators.seed_all import seed_database
+from services.api.auth import (
+    DEMO_USERS,
+    LoginRequest,
+    TokenResponse,
+    create_access_token,
+    get_current_user,
+    require_roles,
+)
+from services.briefing.graph import run_briefing_graph
+from services.common.database import get_engine, get_session_factory
+from services.common.models import (
+    Base,
+    Briefing,
+    Incident,
+    PolicyDocument,
+    SensitivePlace,
+    SensorEvent,
+    Ticket,
+)
+from services.common.schemas import ComplaintCreate
+from services.common.vector_store import VectorStore
+from services.ingestion.duplicate_check import (
+    find_duplicate_ticket,
+    log_duplicate_receipt,
+)
+from services.ingestion.file_import import (
+    MAX_IMPORT_ROWS,
+    MAX_UPLOAD_BYTES,
+    infer_mapping,
+    parse_upload,
+)
+from services.normalizer.pipeline import NormalizerPipeline
+from services.workflow.graph import CityOpsWorkflowGraph
+from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+
+COMPLAINTS_COUNTER = Counter("cityops_complaints_total", "Total complaints ingested")
+REVIEWS_COUNTER = Counter("cityops_reviews_total", "Total human review decisions")
+
+
+class ConnectionManager:
+    """Manages active WebSocket clients for live dashboard updates."""
+
+    def __init__(self) -> None:
+        self.active: list[WebSocket] = []
+
+    async def connect(self, ws: WebSocket) -> None:
+        await ws.accept()
+        self.active.append(ws)
+
+    def disconnect(self, ws: WebSocket) -> None:
+        if ws in self.active:
+            self.active.remove(ws)
+
+    async def broadcast(self, message: dict[str, Any]) -> None:
+        for ws in list(self.active):
+            try:
+                await ws.send_json(message)
+            except Exception:
+                self.disconnect(ws)
+
+
+class ReviewDecisionRequest(BaseModel):
+    decision: str  # approved | edited | rejected
+    department_override: str | None = None
+    priority_override: str | None = None
+
+
+class PolicyCreateRequest(BaseModel):
+    policy_id: str
+    title: str
+    department: str
+    section: str
+    effective_date: str
+    version: str = "1.0"
+    language: str = "en"
+    content: str
+
+
+class ComplaintImportMapping(BaseModel):
+    text: str
+    latitude: str
+    longitude: str
+    channel: str | None = None
+    external_id: str | None = None
+    reported_at: str | None = None
+    language_hint: str | None = None
+
+
+def _normalize_channel(value: str | None) -> str:
+    key = re.sub(r"[^a-z0-9]+", "_", (value or "").strip().lower()).strip("_")
+    aliases = {
+        "online": "web",
+        "online_form": "web",
+        "web_form": "web",
+        "web_online_form": "web",
+        "online_review": "online_review",
+        "online_reviews": "online_review",
+        "online_review_site": "online_review",
+        "review": "online_review",
+        "phone_call": "phone",
+        "phone_call_complaints": "phone",
+        "call": "phone",
+        "whatsapp_message": "whatsapp",
+        "offline": "offline_register",
+        "offline_register": "offline_register",
+        "offline_register_complaints": "offline_register",
+        "offline_register_complaint": "offline_register",
+        "other": "other",
+        "social_media": "social",
+        "311": "311",
+    }
+    channel = aliases.get(key, key or "other")
+    if channel not in {
+        "web",
+        "online_review",
+        "phone",
+        "whatsapp",
+        "offline_register",
+        "other",
+        "social",
+        "311",
+    }:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported complaint channel '{value}'. Choose web, online_review, "
+            "phone, whatsapp, offline_register, or other.",
+        )
+    return channel
+
+
+def _json_cell(value: Any) -> Any:
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(UTC).replace(tzinfo=None)
+
+
+def create_app(database_url: str | None = None) -> FastAPI:
+    """Create and configure the CityOps FastAPI application."""
+    from services.common.config import get_settings
+
+    db_url = database_url or get_settings().database_url
+    app = FastAPI(
+        title="CityOps AI API",
+        version="0.1.0",
+        description="Smart-city multilingual complaint triage, RAG routing, and live operations API.",
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    engine = get_engine(db_url)
+    Base.metadata.create_all(engine)
+    session_factory = get_session_factory(db_url)
+
+    # Seed if empty
+    with session_factory() as s:
+        if s.query(Ticket).count() == 0:
+            seed_database(s)
+            s.commit()
+
+    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
+    normalizer = NormalizerPipeline()
+    ws_manager = ConnectionManager()
+
+    with session_factory() as s:
+        places = [
+            {
+                "place_id": p.place_id,
+                "name": p.name,
+                "place_type": p.place_type,
+                "latitude": p.latitude,
+                "longitude": p.longitude,
+            }
+            for p in s.query(SensitivePlace).all()
+        ]
+        sensors = [
+            {
+                "sensor_id": ev.sensor_id,
+                "sensor_type": ev.sensor_type,
+                "latitude": ev.latitude,
+                "longitude": ev.longitude,
+                "value": ev.value,
+                "unit": ev.unit,
+                "is_anomaly": ev.is_anomaly,
+                "anomaly_reason": ev.anomaly_reason,
+            }
+            for ev in s.query(SensorEvent).all()
+        ]
+
+    workflow = CityOpsWorkflowGraph(
+        retriever=retriever,
+        sensitive_places=places,
+        sensor_events=sensors,
+    )
+
+    def get_db():
+        with session_factory() as db:
+            yield db
+
+    async def process_complaint(
+        payload: ComplaintCreate,
+        db: Session,
+        *,
+        commit: bool = True,
+        broadcast: bool = True,
+    ) -> dict[str, Any]:
+        COMPLAINTS_COUNTER.inc()
+        channel = _normalize_channel(payload.source)
+        normalized_payload = payload.model_copy(update={"source": channel})
+        norm = normalizer.normalize(normalized_payload)
+        norm = norm.model_copy(update={"reported_at": _naive_utc(norm.reported_at)})
+
+        duplicate = find_duplicate_ticket(
+            db,
+            external_id=norm.external_id,
+            source=channel,
+            text=norm.english_translation,
+            latitude=norm.latitude,
+            longitude=norm.longitude,
+            reported_at=norm.reported_at,
+        )
+        if duplicate is not None:
+            original, similarity, distance = duplicate
+            log_duplicate_receipt(
+                db,
+                original=original,
+                external_id=norm.external_id,
+                source=channel,
+                reported_at=norm.reported_at,
+                similarity=similarity,
+                distance_m=distance,
+            )
+            result = {
+                "type": "duplicate_ignored",
+                "status": "duplicate_ignored",
+                "ticket_id": original.ticket_id,
+                "incident_id": original.incident_id,
+                "channel": channel,
+                "original_channel": original.source,
+            }
+            if commit:
+                db.commit()
+            if broadcast:
+                await ws_manager.broadcast(result)
+            return result
+
+        state = workflow.run(
+            {
+                "ticket_id": str(norm.ticket_id),
+                "source": channel,
+                "original_text": norm.original_text,
+                "masked_text": norm.masked_text,
+                "detected_language": norm.detected_language.value,
+                "english_translation": norm.english_translation,
+                "latitude": norm.latitude,
+                "longitude": norm.longitude,
+                "ward_id": norm.ward_id,
+                "reported_at": norm.reported_at.isoformat(),
+            }
+        )
+
+        inc_id = state.get("incident_id") or str(uuid.uuid4())
+        inc = db.get(Incident, inc_id)
+        if inc is None:
+            inc = Incident(
+                incident_id=inc_id,
+                title=norm.english_translation[:180],
+                category=state.get("category", "roads_transport"),
+                department=state.get("department"),
+                priority=state.get("priority", "P3"),
+                status=state.get("status", "open"),
+                report_count=1,
+                ward_id=norm.ward_id,
+                latitude=norm.latitude,
+                longitude=norm.longitude,
+                geom=f"POINT({norm.longitude} {norm.latitude})",
+                priority_reasons=state.get("priority_reasons", []),
+                cited_policy=state.get("cited_policy"),
+                sla_due_at=datetime.utcnow() + timedelta(hours=4),
+            )
+            db.add(inc)
+        else:
+            inc.report_count += 1
+            inc.priority = state.get("priority", inc.priority)
+            inc.priority_reasons = state.get("priority_reasons", inc.priority_reasons)
+
+        ticket = Ticket(
+            ticket_id=str(norm.ticket_id),
+            external_id=norm.external_id,
+            incident_id=inc_id,
+            source=channel,
+            original_text=norm.original_text,
+            masked_text=norm.masked_text,
+            detected_language=norm.detected_language.value,
+            english_translation=norm.english_translation,
+            translation_is_machine=norm.translation_is_machine,
+            category=state.get("category"),
+            category_confidence=state.get("category_confidence"),
+            department=state.get("department"),
+            priority=state.get("priority", "P3"),
+            status=state.get("status", "open"),
+            ward_id=norm.ward_id,
+            latitude=norm.latitude,
+            longitude=norm.longitude,
+            geom=f"POINT({norm.longitude} {norm.latitude})",
+            is_synthetic=norm.is_synthetic,
+            needs_human=bool(state.get("interrupted", False)),
+            audit_log=state.get("audit_log", []),
+            reported_at=norm.reported_at,
+        )
+        db.add(ticket)
+        db.flush()
+
+        event = {
+            "type": "complaint_processed",
+            "status": state.get("status", "open"),
+            "ticket_id": ticket.ticket_id,
+            "incident_id": inc_id,
+            "priority": ticket.priority,
+            "department": ticket.department,
+            "channel": channel,
+            "interrupted": bool(state.get("interrupted", False)),
+        }
+        if commit:
+            db.commit()
+        if broadcast:
+            await ws_manager.broadcast(event)
+        return event
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/metrics")
+    def metrics() -> Response:
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
+
+    @app.post("/auth/login", response_model=TokenResponse)
+    def login(req: LoginRequest) -> TokenResponse:
+        user = DEMO_USERS.get(req.email)
+        if not user or user["password"] != req.password:
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        token = create_access_token(req.email, user["role"])
+        return TokenResponse(access_token=token, role=user["role"], email=req.email)
+
+    @app.get("/auth/me")
+    def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return {"email": user["sub"], "role": user["role"]}
+
+    @app.post("/complaints")
+    async def submit_complaint(
+        payload: ComplaintCreate, db: Session = Depends(get_db)
+    ) -> dict[str, Any]:
+        return await process_complaint(payload, db)
+
+    @app.post("/imports/complaints/preview")
+    async def preview_complaint_import(
+        file: UploadFile = File(...),
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+    ) -> dict[str, Any]:
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        try:
+            headers, rows = parse_upload(file.filename or "", content)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {
+            "columns": headers,
+            "mapping": infer_mapping(headers),
+            "row_count": len(rows),
+            "preview": [
+                {header: _json_cell(value) for header, value in zip(headers, row)}
+                for row in rows[:10]
+            ],
+            "max_rows": MAX_IMPORT_ROWS,
+        }
+
+    @app.post("/imports/complaints/replace")
+    async def replace_complaint_import(
+        file: UploadFile = File(...),
+        mapping_json: str = Form(...),
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        content = await file.read(MAX_UPLOAD_BYTES + 1)
+        try:
+            headers, rows = parse_upload(file.filename or "", content)
+            mapping = ComplaintImportMapping.model_validate(json.loads(mapping_json))
+        except (ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        for field in ("text", "latitude", "longitude"):
+            if getattr(mapping, field) not in headers:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Map the required '{field}' field to a column in the uploaded file.",
+                )
+        for field in ("channel", "external_id", "reported_at", "language_hint"):
+            column = getattr(mapping, field)
+            if column and column not in headers:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"The mapped '{field}' column is not present in the uploaded file.",
+                )
+
+        positions = {header: index for index, header in enumerate(headers)}
+        complaints: list[ComplaintCreate] = []
+        errors: list[str] = []
+        for row_number, row in enumerate(rows, start=2):
+
+            def value_for(field: str, current_row: list[Any] = row) -> Any:
+                column = getattr(mapping, field)
+                return (
+                    current_row[positions[column]]
+                    if column and positions[column] < len(current_row)
+                    else None
+                )
+
+            try:
+                text = str(value_for("text") or "").strip()
+                if not text:
+                    raise ValueError("complaint text is empty")
+                raw_language = str(value_for("language_hint") or "").strip().lower()
+                language_aliases = {
+                    "english": "en",
+                    "telugu": "te",
+                    "hindi": "hi",
+                    "code-mixed": "mixed",
+                    "unknown": "unknown",
+                }
+                language = language_aliases.get(raw_language, raw_language) or None
+                raw_date = value_for("reported_at")
+                reported_at = _json_cell(raw_date) if raw_date not in (None, "") else None
+                raw_id = value_for("external_id")
+                complaint_kwargs: dict[str, Any] = {
+                    "external_id": str(raw_id).strip() if raw_id not in (None, "") else None,
+                    "source": _normalize_channel(str(value_for("channel") or "other")),
+                    "text": text,
+                    "latitude": float(value_for("latitude")),
+                    "longitude": float(value_for("longitude")),
+                    "language_hint": language,
+                }
+                if reported_at not in (None, ""):
+                    complaint_kwargs["reported_at"] = reported_at
+                complaints.append(ComplaintCreate(**complaint_kwargs))
+            except (TypeError, ValueError, HTTPException) as exc:
+                detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+                errors.append(f"Row {row_number}: {detail}")
+                if len(errors) == 10:
+                    break
+
+        if errors:
+            raise HTTPException(
+                status_code=422,
+                detail={"message": "Upload contains invalid complaint rows.", "rows": errors},
+            )
+        if not complaints:
+            raise HTTPException(status_code=422, detail="No complaint rows were found.")
+
+        try:
+            db.query(Ticket).delete(synchronize_session=False)
+            db.query(Incident).delete(synchronize_session=False)
+            db.flush()
+            workflow.vector_store = VectorStore()
+            workflow.incidents_registry.clear()
+            workflow.checkpointer.clear()
+            workflow.dispatched_log.clear()
+            workflow.broker.topics.clear()
+
+            results = []
+            duplicate_count = 0
+            for complaint in complaints:
+                result = await process_complaint(complaint, db, commit=False, broadcast=False)
+                results.append(result)
+                if result["status"] == "duplicate_ignored":
+                    duplicate_count += 1
+            db.commit()
+        except Exception:
+            db.rollback()
+            workflow.vector_store = VectorStore()
+            workflow.incidents_registry.clear()
+            workflow.checkpointer.clear()
+            workflow.dispatched_log.clear()
+            workflow.broker.topics.clear()
+            raise
+
+        for result in results:
+            await ws_manager.broadcast(result)
+        return {
+            "status": "replaced",
+            "imported": len(complaints) - duplicate_count,
+            "duplicates_ignored": duplicate_count,
+            "channels": sorted({complaint.source for complaint in complaints}),
+        }
+
+    @app.get("/incidents")
+    def list_incidents(
+        bbox: str | None = Query(default=None, description="minLon,minLat,maxLon,maxLat"),
+        category: str | None = None,
+        priority: str | None = None,
+        department: str | None = None,
+        status: str | None = None,
+        ward_id: str | None = None,
+        language: str | None = None,
+        hours: int | None = None,
+        limit: int = Query(default=500, le=2000),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        q = db.query(Incident)
+        if bbox:
+            parts = [float(x) for x in bbox.split(",")]
+            if len(parts) == 4:
+                min_lon, min_lat, max_lon, max_lat = parts
+                q = q.filter(
+                    Incident.longitude >= min_lon,
+                    Incident.longitude <= max_lon,
+                    Incident.latitude >= min_lat,
+                    Incident.latitude <= max_lat,
+                )
+        if category:
+            q = q.filter(Incident.category == category)
+        if priority:
+            q = q.filter(Incident.priority == priority)
+        if department:
+            q = q.filter(Incident.department == department)
+        if status:
+            q = q.filter(Incident.status == status)
+        if ward_id:
+            q = q.filter(Incident.ward_id == ward_id)
+        if hours:
+            cutoff = datetime.utcnow() - timedelta(hours=hours)
+            q = q.filter(Incident.created_at >= cutoff)
+        if language:
+            inc_ids = [
+                t.incident_id
+                for t in db.query(Ticket).filter(Ticket.detected_language == language).all()
+                if t.incident_id
+            ]
+            q = q.filter(Incident.incident_id.in_(inc_ids))
+
+        rows = q.order_by(Incident.created_at.desc()).limit(limit).all()
+        return [
+            {
+                "incident_id": r.incident_id,
+                "title": r.title,
+                "category": r.category,
+                "department": r.department,
+                "priority": r.priority,
+                "status": r.status,
+                "report_count": r.report_count,
+                "ward_id": r.ward_id,
+                "latitude": r.latitude,
+                "longitude": r.longitude,
+                "priority_reasons": r.priority_reasons,
+                "cited_policy": r.cited_policy,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ]
+
+    @app.get("/incidents/{incident_id}")
+    def get_incident_detail(incident_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+        inc = db.get(Incident, incident_id)
+        if not inc:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        tickets = db.query(Ticket).filter(Ticket.incident_id == incident_id).all()
+        sensors_list = (
+            db.query(SensorEvent).filter(SensorEvent.ward_id == inc.ward_id).limit(10).all()
+        )
+        return {
+            "incident_id": inc.incident_id,
+            "title": inc.title,
+            "category": inc.category,
+            "department": inc.department,
+            "priority": inc.priority,
+            "status": inc.status,
+            "report_count": inc.report_count,
+            "ward_id": inc.ward_id,
+            "latitude": inc.latitude,
+            "longitude": inc.longitude,
+            "priority_reasons": inc.priority_reasons,
+            "cited_policy": inc.cited_policy,
+            "created_at": inc.created_at.isoformat(),
+            "reports": [
+                {
+                    "ticket_id": t.ticket_id,
+                    "source": t.source,
+                    "original_text": t.original_text,
+                    "english_translation": t.english_translation,
+                    "detected_language": t.detected_language,
+                    "reported_at": t.reported_at.isoformat(),
+                    "audit_log": t.audit_log,
+                }
+                for t in tickets
+            ],
+            "nearby_sensors": [
+                {
+                    "sensor_id": s.sensor_id,
+                    "sensor_type": s.sensor_type,
+                    "value": s.value,
+                    "unit": s.unit,
+                    "is_anomaly": s.is_anomaly,
+                    "latitude": s.latitude,
+                    "longitude": s.longitude,
+                }
+                for s in sensors_list
+            ],
+        }
+
+    @app.get("/tickets")
+    def list_tickets(
+        language: str | None = None,
+        department: str | None = None,
+        limit: int = 100,
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        q = db.query(Ticket)
+        if language:
+            q = q.filter(Ticket.detected_language == language)
+        if department:
+            q = q.filter(Ticket.department == department)
+        rows = q.order_by(Ticket.reported_at.desc()).limit(limit).all()
+        return [
+            {
+                "ticket_id": r.ticket_id,
+                "incident_id": r.incident_id,
+                "source": r.source,
+                "original_text": r.original_text,
+                "english_translation": r.english_translation,
+                "detected_language": r.detected_language,
+                "category": r.category,
+                "department": r.department,
+                "priority": r.priority,
+                "status": r.status,
+                "ward_id": r.ward_id,
+                "reported_at": r.reported_at.isoformat(),
+            }
+            for r in rows
+        ]
+
+    @app.get("/reviews")
+    def list_reviews(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        seen: set[str] = set()
+        items: list[dict[str, Any]] = []
+        for p in workflow.checkpointer.list_pending():
+            tid = p["ticket_id"]
+            seen.add(tid)
+            items.append(p)
+        rows = (
+            db.query(Ticket)
+            .filter(Ticket.needs_human.is_(True), Ticket.human_decision.is_(None))
+            .order_by(Ticket.reported_at.desc())
+            .limit(100)
+            .all()
+        )
+        for r in rows:
+            if r.ticket_id in seen:
+                continue
+            inc = db.get(Incident, r.incident_id) if r.incident_id else None
+            items.append(
+                {
+                    "ticket_id": r.ticket_id,
+                    "source": r.source,
+                    "original_text": r.original_text,
+                    "english_translation": r.english_translation or r.original_text,
+                    "detected_language": r.detected_language,
+                    "department": r.department,
+                    "priority": r.priority,
+                    "priority_reasons": inc.priority_reasons if inc else [],
+                    "cited_policy": inc.cited_policy if inc else None,
+                }
+            )
+        return items
+
+    @app.post("/reviews/{ticket_id}/decision")
+    async def submit_review_decision(
+        ticket_id: str,
+        req: ReviewDecisionRequest,
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        REVIEWS_COUNTER.inc()
+        t = db.get(Ticket, ticket_id)
+        if workflow.checkpointer.load(ticket_id) is None:
+            if t is None:
+                raise HTTPException(status_code=404, detail="Review ticket not found")
+            workflow.checkpointer.save(
+                ticket_id,
+                {
+                    "ticket_id": t.ticket_id,
+                    "incident_id": t.incident_id or "",
+                    "original_text": t.original_text,
+                    "english_translation": t.english_translation,
+                    "detected_language": t.detected_language,
+                    "department": t.department or "escalated",
+                    "priority": t.priority,
+                    "needs_human": True,
+                    "interrupted": True,
+                    "audit_log": list(t.audit_log or []),
+                },
+            )
+        resumed = workflow.resume(
+            ticket_id,
+            human_decision=req.decision,
+            department_override=req.department_override,
+            priority_override=req.priority_override,
+        )
+        if t:
+            t.human_decision = req.decision
+            t.needs_human = False
+            t.department = resumed.get("department", t.department)
+            t.priority = resumed.get("priority", t.priority)
+            t.status = resumed.get("status", "dispatched")
+            t.audit_log = resumed.get("audit_log", t.audit_log)
+            if t.incident_id:
+                inc = db.get(Incident, t.incident_id)
+                if inc:
+                    inc.department = t.department
+                    inc.priority = t.priority
+                    inc.status = t.status
+            db.commit()
+
+        await ws_manager.broadcast(
+            {"type": "review_resolved", "ticket_id": ticket_id, "decision": req.decision}
+        )
+        return {"ticket_id": ticket_id, "status": resumed.get("status"), "by": user["sub"]}
+
+    @app.get("/departments")
+    def list_departments(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        depts = [
+            "water_sanitation",
+            "roads_transport",
+            "fire_emergency",
+            "electrical_power",
+            "solid_waste",
+            "escalated",
+        ]
+        out = []
+        for d in depts:
+            open_cnt = (
+                db.query(Incident)
+                .filter(Incident.department == d, Incident.status != "resolved")
+                .count()
+            )
+            out.append({"department": d, "open_count": open_cnt})
+        return out
+
+    @app.get("/geo/wards")
+    def get_wards_geojson() -> dict[str, Any]:
+        path = Path("data/geo/wards.geojson")
+        return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+    @app.get("/geo/sensitive-places")
+    def get_sensitive_places(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        return [
+            {
+                "place_id": p.place_id,
+                "name": p.name,
+                "place_type": p.place_type,
+                "ward_id": p.ward_id,
+                "latitude": p.latitude,
+                "longitude": p.longitude,
+            }
+            for p in db.query(SensitivePlace).all()
+        ]
+
+    @app.get("/sensors")
+    def get_sensors(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        rows = db.query(SensorEvent).order_by(SensorEvent.recorded_at.desc()).limit(60).all()
+        return [
+            {
+                "event_id": r.event_id,
+                "sensor_id": r.sensor_id,
+                "sensor_type": r.sensor_type,
+                "ward_id": r.ward_id,
+                "latitude": r.latitude,
+                "longitude": r.longitude,
+                "metric_name": r.metric_name,
+                "value": r.value,
+                "unit": r.unit,
+                "is_anomaly": r.is_anomaly,
+                "anomaly_reason": r.anomaly_reason,
+                "recorded_at": r.recorded_at.isoformat(),
+            }
+            for r in rows
+        ]
+
+    @app.get("/briefings")
+    def list_briefings(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        rows = db.query(Briefing).order_by(Briefing.briefing_date.desc()).all()
+        return [
+            {
+                "briefing_id": r.briefing_id,
+                "briefing_date": r.briefing_date,
+                "summary_markdown": r.summary_markdown,
+                "fact_check_passed": r.fact_check_passed,
+                "metrics_snapshot": r.metrics_snapshot,
+            }
+            for r in rows
+        ]
+
+    @app.post("/briefings/generate")
+    def generate_briefing(
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        return run_briefing_graph(db, retriever=retriever)
+
+    @app.get("/briefings/{briefing_date}/download")
+    def download_briefing(
+        briefing_date: str,
+        fmt: str = Query(default="html", pattern="^(html|pdf)$"),
+        db: Session = Depends(get_db),
+    ):
+        b = db.query(Briefing).filter(Briefing.briefing_date == briefing_date).first()
+        if not b:
+            raise HTTPException(status_code=404, detail="Briefing not found")
+        target = Path(b.html_path if fmt == "html" else b.pdf_path)
+        if not target.exists():
+            raise HTTPException(status_code=404, detail="Briefing file missing")
+        return FileResponse(target, filename=target.name)
+
+    @app.get("/policies")
+    def list_policies(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+        return [
+            {
+                "policy_id": p.policy_id,
+                "title": p.title,
+                "department": p.department,
+                "section": p.section,
+                "effective_date": p.effective_date,
+                "version": p.version,
+                "language": p.language,
+                "content": p.content,
+            }
+            for p in db.query(PolicyDocument).all()
+        ]
+
+    @app.post("/policies")
+    def upload_policy(
+        req: PolicyCreateRequest,
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        pol = db.get(PolicyDocument, req.policy_id)
+        if pol is None:
+            pol = PolicyDocument(**req.model_dump())
+            db.add(pol)
+        else:
+            for k, v in req.model_dump().items():
+                setattr(pol, k, v)
+        db.commit()
+        all_pols = [
+            {
+                "policy_id": p.policy_id,
+                "title": p.title,
+                "department": p.department,
+                "section": p.section,
+                "effective_date": p.effective_date,
+                "version": p.version,
+                "language": p.language,
+                "content": p.content,
+            }
+            for p in db.query(PolicyDocument).all()
+        ]
+        count = retriever.index_policies(all_pols)
+        return {"status": "reindexed", "policy_count": count}
+
+    @app.get("/evaluation")
+    def get_evaluation_results() -> dict[str, Any]:
+        res_dir = Path("evaluation/results")
+        out: dict[str, Any] = {}
+        if res_dir.exists():
+            for f in sorted(res_dir.glob("*.json")):
+                out[f.stem] = json.loads(f.read_text(encoding="utf-8"))
+        return out
+
+    @app.websocket("/ws/live")
+    async def websocket_live(ws: WebSocket) -> None:
+        await ws_manager.connect(ws)
+        try:
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            ws_manager.disconnect(ws)
+
+    return app
+
+
+app = create_app()

@@ -1,0 +1,425 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W01",
+        "name": "Dwaraka Nagar",
+        "population": 45000
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.18,
+              17.68
+            ],
+            [
+              83.24,
+              17.68
+            ],
+            [
+              83.24,
+              17.72
+            ],
+            [
+              83.18,
+              17.72
+            ],
+            [
+              83.18,
+              17.68
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W02",
+        "name": "Maddilapalem",
+        "population": 50200
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.24,
+              17.68
+            ],
+            [
+              83.3,
+              17.68
+            ],
+            [
+              83.3,
+              17.72
+            ],
+            [
+              83.24,
+              17.72
+            ],
+            [
+              83.24,
+              17.68
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W03",
+        "name": "Gopalapatnam",
+        "population": 55400
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.3,
+              17.68
+            ],
+            [
+              83.36,
+              17.68
+            ],
+            [
+              83.36,
+              17.72
+            ],
+            [
+              83.3,
+              17.72
+            ],
+            [
+              83.3,
+              17.68
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W04",
+        "name": "MVP Colony",
+        "population": 60600
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.36,
+              17.68
+            ],
+            [
+              83.42,
+              17.68
+            ],
+            [
+              83.42,
+              17.72
+            ],
+            [
+              83.36,
+              17.72
+            ],
+            [
+              83.36,
+              17.68
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W05",
+        "name": "Jagadamba Junction",
+        "population": 65800
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.18,
+              17.72
+            ],
+            [
+              83.24,
+              17.72
+            ],
+            [
+              83.24,
+              17.76
+            ],
+            [
+              83.18,
+              17.76
+            ],
+            [
+              83.18,
+              17.72
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W06",
+        "name": "Beach Road",
+        "population": 71000
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.24,
+              17.72
+            ],
+            [
+              83.3,
+              17.72
+            ],
+            [
+              83.3,
+              17.76
+            ],
+            [
+              83.24,
+              17.76
+            ],
+            [
+              83.24,
+              17.72
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W07",
+        "name": "Seethammadhara",
+        "population": 76200
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.3,
+              17.72
+            ],
+            [
+              83.36,
+              17.72
+            ],
+            [
+              83.36,
+              17.76
+            ],
+            [
+              83.3,
+              17.76
+            ],
+            [
+              83.3,
+              17.72
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W08",
+        "name": "Lawson Bay",
+        "population": 81400
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.36,
+              17.72
+            ],
+            [
+              83.42,
+              17.72
+            ],
+            [
+              83.42,
+              17.76
+            ],
+            [
+              83.36,
+              17.76
+            ],
+            [
+              83.36,
+              17.72
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W09",
+        "name": "Rushikonda",
+        "population": 86600
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.18,
+              17.76
+            ],
+            [
+              83.24,
+              17.76
+            ],
+            [
+              83.24,
+              17.8
+            ],
+            [
+              83.18,
+              17.8
+            ],
+            [
+              83.18,
+              17.76
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W10",
+        "name": "Gajuwaka",
+        "population": 91800
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.24,
+              17.76
+            ],
+            [
+              83.3,
+              17.76
+            ],
+            [
+              83.3,
+              17.8
+            ],
+            [
+              83.24,
+              17.8
+            ],
+            [
+              83.24,
+              17.76
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W11",
+        "name": "NAD Junction",
+        "population": 97000
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.3,
+              17.76
+            ],
+            [
+              83.36,
+              17.76
+            ],
+            [
+              83.36,
+              17.8
+            ],
+            [
+              83.3,
+              17.8
+            ],
+            [
+              83.3,
+              17.76
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "ward_id": "W12",
+        "name": "Madhurawada",
+        "population": 102200
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              83.36,
+              17.76
+            ],
+            [
+              83.42,
+              17.76
+            ],
+            [
+              83.42,
+              17.8
+            ],
+            [
+              83.36,
+              17.8
+            ],
+            [
+              83.36,
+              17.76
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

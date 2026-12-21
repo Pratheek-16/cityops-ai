@@ -1,0 +1,173 @@
+"""SQLAlchemy ORM models for CityOps AI with PostGIS support."""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    TypeDecorator,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase, relationship
+
+try:
+    from geoalchemy2 import Geometry  # type: ignore
+except ImportError:
+    Geometry = None
+
+
+class PortableGeometry(TypeDecorator):
+    """Uses PostGIS Geometry on PostgreSQL and Text (WKT) on SQLite for unit tests."""
+
+    impl = Text
+    cache_ok = True
+
+    def __init__(self, geometry_type: str = "POINT", srid: int = 4326):
+        super().__init__()
+        self.geometry_type = geometry_type
+        self.srid = srid
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql" and Geometry is not None:
+            return dialect.type_descriptor(
+                Geometry(geometry_type=self.geometry_type, srid=self.srid)
+            )
+        return dialect.type_descriptor(Text())
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class Ward(Base):
+    __tablename__ = "wards"
+
+    ward_id = Column(String(32), primary_key=True)
+    name = Column(String(128), nullable=False)
+    population = Column(Integer, nullable=True)
+    geom = Column(PortableGeometry("POLYGON", 4326), nullable=False)
+
+
+class SensitivePlace(Base):
+    __tablename__ = "sensitive_places"
+
+    place_id = Column(String(64), primary_key=True)
+    name = Column(String(200), nullable=False)
+    place_type = Column(String(64), nullable=False)  # school, hospital, fire_station
+    ward_id = Column(String(32), ForeignKey("wards.ward_id"), nullable=True)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    geom = Column(PortableGeometry("POINT", 4326), nullable=False)
+
+
+class Incident(Base):
+    __tablename__ = "incidents"
+
+    incident_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    title = Column(String(256), nullable=False)
+    category = Column(String(64), nullable=False, index=True)
+    department = Column(String(64), nullable=True, index=True)
+    priority = Column(String(8), nullable=False, default="P3", index=True)
+    status = Column(String(32), nullable=False, default="open", index=True)
+    report_count = Column(Integer, nullable=False, default=1)
+    ward_id = Column(String(32), ForeignKey("wards.ward_id"), nullable=True, index=True)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    geom = Column(PortableGeometry("POINT", 4326), nullable=False)
+    priority_reasons = Column(JSON, nullable=False, default=list)
+    cited_policy = Column(JSON, nullable=True)
+    sla_due_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    tickets = relationship("Ticket", back_populates="incident")
+
+
+class Ticket(Base):
+    __tablename__ = "tickets"
+    __table_args__ = (
+        UniqueConstraint("source", "external_id", name="uq_ticket_source_external_id"),
+    )
+
+    ticket_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    external_id = Column(String(64), nullable=True)
+    incident_id = Column(String(36), ForeignKey("incidents.incident_id"), nullable=True, index=True)
+    source = Column(String(32), nullable=False, default="web")
+    original_text = Column(Text, nullable=False)
+    masked_text = Column(Text, nullable=False)
+    detected_language = Column(String(16), nullable=False, index=True)
+    english_translation = Column(Text, nullable=False)
+    translation_is_machine = Column(Boolean, nullable=False, default=True)
+    category = Column(String(64), nullable=True, index=True)
+    category_confidence = Column(Float, nullable=True)
+    department = Column(String(64), nullable=True, index=True)
+    priority = Column(String(8), nullable=False, default="P3")
+    status = Column(String(32), nullable=False, default="open", index=True)
+    ward_id = Column(String(32), ForeignKey("wards.ward_id"), nullable=True, index=True)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    geom = Column(PortableGeometry("POINT", 4326), nullable=False)
+    is_synthetic = Column(Boolean, nullable=False, default=False)
+    needs_human = Column(Boolean, nullable=False, default=False)
+    human_decision = Column(String(32), nullable=True)
+    audit_log = Column(JSON, nullable=False, default=list)
+    reported_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+    incident = relationship("Incident", back_populates="tickets")
+
+
+class SensorEvent(Base):
+    __tablename__ = "sensor_events"
+
+    event_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    sensor_id = Column(String(64), nullable=False, index=True)
+    sensor_type = Column(String(32), nullable=False, index=True)
+    ward_id = Column(String(32), ForeignKey("wards.ward_id"), nullable=True, index=True)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    metric_name = Column(String(64), nullable=False)
+    value = Column(Float, nullable=False)
+    unit = Column(String(32), nullable=False)
+    is_anomaly = Column(Boolean, nullable=False, default=False, index=True)
+    anomaly_reason = Column(String(256), nullable=True)
+    recorded_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class PolicyDocument(Base):
+    __tablename__ = "policy_documents"
+
+    policy_id = Column(String(64), primary_key=True)
+    title = Column(String(256), nullable=False)
+    department = Column(String(64), nullable=False, index=True)
+    section = Column(String(64), nullable=False)
+    effective_date = Column(String(32), nullable=False)
+    version = Column(String(16), nullable=False)
+    language = Column(String(16), nullable=False, default="en")
+    content = Column(Text, nullable=False)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class Briefing(Base):
+    __tablename__ = "briefings"
+
+    briefing_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    briefing_date = Column(String(16), nullable=False, unique=True)
+    summary_markdown = Column(Text, nullable=False)
+    html_path = Column(String(256), nullable=True)
+    pdf_path = Column(String(256), nullable=True)
+    fact_check_passed = Column(Boolean, nullable=False, default=False)
+    metrics_snapshot = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+Index("ix_tickets_reported_at", Ticket.reported_at)

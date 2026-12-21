@@ -1,0 +1,58 @@
+{
+  "eval_count": 520,
+  "train_count": 120,
+  "llm_baseline": {
+    "overall": {
+      "accuracy": 0.9577,
+      "macro_f1": 0.9572
+    },
+    "per_language": {
+      "en": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      },
+      "te": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      },
+      "hi": {
+        "accuracy": 0.8472,
+        "macro_f1": 0.7476
+      },
+      "mixed": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      }
+    },
+    "max_accuracy_gap_pp": 15.28,
+    "max_f1_gap_pp": 25.24,
+    "gap_over_5pp_flagged": true
+  },
+  "multilingual_classifier": {
+    "overall": {
+      "accuracy": 1.0,
+      "macro_f1": 1.0
+    },
+    "per_language": {
+      "en": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      },
+      "te": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      },
+      "hi": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      },
+      "mixed": {
+        "accuracy": 1.0,
+        "macro_f1": 1.0
+      }
+    },
+    "max_accuracy_gap_pp": 0.0,
+    "max_f1_gap_pp": 0.0,
+    "gap_over_5pp_flagged": false
+  }
+}

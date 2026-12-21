@@ -1,0 +1,33 @@
+# Environment & Secrets (NEVER commit .env)
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.so
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+npm-debug.log*
+
+# Local Databases & Generated Artifacts
+*.db
+*.sqlite
+*.sqlite3
+data/briefings/
+data/tmp_*
+
+# Design Archive & Misc
+*.zip
+.DS_Store
+Thumbs.db
+.vscode/

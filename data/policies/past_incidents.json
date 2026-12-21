@@ -1,0 +1,18 @@
+[
+  {
+    "incident_ref": "HIST-2025-081",
+    "title": "Monsoon waterlogging near King George Hospital",
+    "department": "water_sanitation",
+    "ward_id": "W01",
+    "resolution_summary": "Deployed 2 suction pumps and cleared storm drain within 95 minutes.",
+    "language": "en"
+  },
+  {
+    "incident_ref": "HIST-2025-114",
+    "title": "Main junction traffic signal failure at Jagadamba Junction",
+    "department": "roads_transport",
+    "ward_id": "W07",
+    "resolution_summary": "Replaced controller relay; traffic police stationed during 2h repair.",
+    "language": "en"
+  }
+]

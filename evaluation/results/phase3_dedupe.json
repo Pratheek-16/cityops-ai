@@ -1,0 +1,37 @@
+{
+  "total_tickets": 20,
+  "true_clusters": 5,
+  "predicted_incidents": 5,
+  "overall": {
+    "precision": 1.0,
+    "recall": 1.0,
+    "f1": 1.0,
+    "tp": 30,
+    "fp": 0,
+    "fn": 0
+  },
+  "per_language_cross_lingual": {
+    "en": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "te": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "hi": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    },
+    "mixed": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1": 1.0
+    }
+  },
+  "max_f1_gap_pp": 0.0,
+  "gap_over_5pp_flagged": false
+}
