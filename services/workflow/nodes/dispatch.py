@@ -17,7 +17,7 @@ def dispatch_node(
 
     if state.get("human_decision") == "rejected":
         audit.append({"node": "dispatch", "status": "rejected_by_human"})
-        return {**state, "status": "resolved", "dispatched": False, "audit_log": audit}
+        return {**state, "status": "rejected", "dispatched": False, "audit_log": audit}
 
     event_payload = {
         "ticket_id": state["ticket_id"],

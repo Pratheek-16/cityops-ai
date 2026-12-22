@@ -43,6 +43,8 @@ class TicketState(TypedDict, total=False):
     classification_source: str
     incident_id: str
     duplicate_of: str | None
+    pending_merge_of: str | None
+    priority_escalated: bool
     related_history: list[str]
     nearby_sensitive_places: list[dict[str, Any]]
     nearby_sensors: list[dict[str, Any]]
@@ -248,11 +250,30 @@ class CityOpsWorkflowGraph:
 
     def _prioritize_duplicate(self, state: TicketState) -> dict[str, Any]:
         incident_id = state["duplicate_of"]
-        report_count = self.incidents_registry.get(incident_id, {}).get("report_count", 2)
-        updated = prioritize_node(state, report_count=report_count)
-        updated["department"] = self.incidents_registry.get(incident_id, {}).get(
+        existing = self.incidents_registry.get(incident_id, {})
+        report_count = existing.get("report_count", 2)
+        prev_priority = existing.get("priority")
+        prev_reasons = existing.get("priority_reasons")
+        dup_state = dict(state)
+        if prev_priority:
+            dup_state["existing_priority"] = prev_priority
+        if prev_reasons:
+            dup_state["priority_reasons"] = list(prev_reasons)
+        updated = prioritize_node(dup_state, report_count=report_count)
+        rank = {"P1": 4, "P2": 3, "P3": 2, "P4": 1}
+        escalated = bool(
+            prev_priority is not None
+            and rank.get(updated.get("priority", "P4"), 0) > rank.get(prev_priority, 0)
+        )
+        updated["priority_escalated"] = escalated
+        updated["department"] = existing.get(
             "department", state.get("category", "escalated")
         )
+        if incident_id in self.incidents_registry:
+            self.incidents_registry[incident_id]["priority"] = updated.get("priority")
+            self.incidents_registry[incident_id]["priority_reasons"] = updated.get(
+                "priority_reasons", []
+            )
         return updated
 
     def _prioritize_incident(self, state: TicketState) -> dict[str, Any]:
@@ -261,6 +282,9 @@ class CityOpsWorkflowGraph:
         if incident_id and incident_id in self.incidents_registry:
             self.incidents_registry[incident_id]["department"] = updated.get("department")
             self.incidents_registry[incident_id]["priority"] = updated.get("priority")
+            self.incidents_registry[incident_id]["priority_reasons"] = updated.get(
+                "priority_reasons", []
+            )
         return updated
 
     @staticmethod

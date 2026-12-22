@@ -1,6 +1,11 @@
 """Workflow node 6: transparent rule-based priority scoring with reasons."""
 
+from functools import lru_cache
+from pathlib import Path
+import re
 from typing import Any
+
+import yaml
 
 CATEGORY_BASE_SEVERITY: dict[str, int] = {
     "fire_emergency": 45,
@@ -9,6 +14,54 @@ CATEGORY_BASE_SEVERITY: dict[str, int] = {
     "roads_transport": 22,
     "solid_waste": 15,
 }
+
+PRIORITY_RANK: dict[str, int] = {"P1": 4, "P2": 3, "P3": 2, "P4": 1}
+
+_HAZARD_CONFIG_PATH = Path(__file__).resolve().parents[3] / "config" / "hazards.yaml"
+
+
+@lru_cache(maxsize=1)
+def load_hazard_lexicon(path: str | None = None) -> tuple[float, list[dict[str, Any]]]:
+    """Load configurable multilingual hazard terms and weights from YAML."""
+    target = Path(path) if path else _HAZARD_CONFIG_PATH
+    if not target.exists():
+        return 35.0, []
+    data = yaml.safe_load(target.read_text(encoding="utf-8")) or {}
+    max_boost = float(data.get("max_total_boost", 35.0))
+    groups = list(data.get("terms", []))
+    return max_boost, groups
+
+
+def _term_matches(term: str, text_lower: str) -> bool:
+    """Match Latin terms on word boundaries and Indic phrases directly."""
+    t = term.strip().lower()
+    if not t:
+        return False
+    if all(ord(ch) < 128 for ch in t):
+        return re.search(rf"(?<!\w){re.escape(t)}(?!\w)", text_lower) is not None
+    return t in text_lower
+
+
+def compute_hazard_boost(original_text: str, english_translation: str = "") -> tuple[float, list[str]]:
+    """Compute capped multilingual hazard boost checking both original and translated text."""
+    max_boost, groups = load_hazard_lexicon()
+    orig_lower = (original_text or "").lower()
+    en_lower = (english_translation or "").lower()
+    combined = f"{orig_lower} {en_lower}"
+
+    total = 0.0
+    matched_groups: list[str] = []
+    for entry in groups:
+        weight = float(entry.get("weight", 0.0))
+        all_terms: list[str] = []
+        for lang_key in ("en", "te", "hi", "mixed"):
+            all_terms.extend(entry.get(lang_key, []))
+        if any(_term_matches(t, combined) for t in all_terms):
+            matched_groups.append(str(entry.get("group", "hazard")))
+            total += weight
+
+    capped = min(max_boost, total)
+    return capped, matched_groups
 
 
 def score_to_priority(score: float) -> str:
@@ -33,11 +86,15 @@ def prioritize_node(
     reasons = [f"Category base severity ({cat}): +{base}"]
     score = float(base)
 
-    # Hazard keyword boost for life-safety emergencies (e.g. gas leak, live wire)
-    en_lower = (state.get("english_translation") or state.get("original_text", "")).lower()
-    if any(k in en_lower for k in ("gas leak", "live electric wire", "spark", "burst")):
-        score += 25
-        reasons.append("Immediate life-safety / infrastructure hazard keyword: +25")
+    # Multilingual hazard boost checked against BOTH original_text and english_translation
+    hazard_boost, matched_groups = compute_hazard_boost(
+        state.get("original_text", ""),
+        state.get("english_translation", ""),
+    )
+    if hazard_boost > 0:
+        score += hazard_boost
+        labels = ", ".join(matched_groups)
+        reasons.append(f"Hazard lexicon match ({labels}): +{hazard_boost:.0f}")
 
     reps = report_count if report_count is not None else int(state.get("report_count", 1))
     if reps > 1:
@@ -60,11 +117,23 @@ def prioritize_node(
         score += 10
         reasons.append("Active storm/weather alert: +10")
 
-    if sla_age_hours >= 4.0:
+    effective_sla_age = sla_age_hours or float(state.get("sla_age_hours", 0.0))
+    if effective_sla_age >= 4.0:
         score += 10
-        reasons.append(f"SLA age ({sla_age_hours:.1f}h >= 4h): +10")
+        reasons.append(f"SLA age ({effective_sla_age:.1f}h >= 4h): +10")
 
     priority = score_to_priority(score)
+
+    # B10: never silently decrease an existing incident priority
+    existing_priority = state.get("existing_priority")
+    if existing_priority and PRIORITY_RANK.get(existing_priority, 0) > PRIORITY_RANK.get(priority, 0):
+        priority = existing_priority
+        reasons.append(f"Retained higher existing priority ({existing_priority})")
+
+    # Append reasons rather than overwriting previous ones if present
+    prev_reasons = list(state.get("priority_reasons", []))
+    merged_reasons = list(dict.fromkeys([*prev_reasons, *reasons]))
+
     needs_human = bool(state.get("needs_human", False)) or (priority == "P1")
 
     audit = list(state.get("audit_log", []))
@@ -73,7 +142,7 @@ def prioritize_node(
             "node": "prioritize",
             "priority": priority,
             "score": round(score, 2),
-            "reasons_count": len(reasons),
+            "reasons_count": len(merged_reasons),
         }
     )
 
@@ -81,7 +150,7 @@ def prioritize_node(
         **state,
         "priority": priority,
         "priority_score": round(score, 2),
-        "priority_reasons": reasons,
+        "priority_reasons": merged_reasons,
         "needs_human": needs_human,
         "audit_log": audit,
     }

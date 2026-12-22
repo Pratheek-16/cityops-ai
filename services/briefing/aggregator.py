@@ -1,11 +1,17 @@
 """Sensor anomaly detection and 24h SQL metrics aggregation for daily briefings."""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from services.common.models import Incident, SensorEvent, Ticket
+
+
+def _to_naive_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is not None:
+        return dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
 
 
 def detect_sensor_anomaly(sensor_type: str, value: float) -> tuple[bool, str | None]:
@@ -21,7 +27,7 @@ def gather_24h_sql_metrics(
     session: Session, now: datetime | None = None
 ) -> dict[str, Any]:
     """Query last 24h incidents, tickets, SLA breaches, and sensor anomalies from SQL."""
-    ref = now or datetime.utcnow()
+    ref = _to_naive_utc(now or datetime.now(UTC))
     cutoff = ref - timedelta(hours=24)
 
     tickets = session.query(Ticket).filter(Ticket.reported_at >= cutoff).all()

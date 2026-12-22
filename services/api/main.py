@@ -135,6 +135,31 @@ class ConnectionManager:
                 self.disconnect(ws)
 
 
+ALLOWED_DEPARTMENTS = {
+    "water_sanitation",
+    "roads_transport",
+    "fire_emergency",
+    "electrical_power",
+    "solid_waste",
+    "escalated",
+}
+ALLOWED_PRIORITIES = {"P1", "P2", "P3", "P4"}
+ALLOWED_REVIEW_DECISIONS = {"approved", "edited", "rejected"}
+SLA_HOURS_BY_PRIORITY: dict[str, int] = {
+    "P1": 2,
+    "P2": 4,
+    "P3": 24,
+    "P4": 48,
+}
+
+
+def compute_sla_due_at(priority: str, base_time: datetime | None = None) -> datetime:
+    """Compute SLA deadline from priority tier (B20) instead of a hardcoded 4h."""
+    ref = base_time or datetime.now(UTC).replace(tzinfo=None)
+    hours = SLA_HOURS_BY_PRIORITY.get(priority, 24)
+    return ref + timedelta(hours=hours)
+
+
 class ReviewDecisionRequest(BaseModel):
     decision: str  # approved | edited | rejected
     department_override: str | None = None
@@ -450,13 +475,21 @@ def create_app(
                     geom=f"POINT({norm.longitude} {norm.latitude})",
                     priority_reasons=state.get("priority_reasons", []),
                     cited_policy=state.get("cited_policy"),
-                    sla_due_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=4),
+                    sla_due_at=compute_sla_due_at(state.get("priority", "P3"), norm.reported_at),
                 )
                 db.add(inc)
             else:
                 inc.report_count += 1
-                inc.priority = state.get("priority", inc.priority)
-                inc.priority_reasons = state.get("priority_reasons", inc.priority_reasons)
+                priority_rank = {"P1": 4, "P2": 3, "P3": 2, "P4": 1}
+                new_priority = state.get("priority", inc.priority)
+                if priority_rank.get(new_priority, 0) > priority_rank.get(inc.priority, 0):
+                    inc.priority = new_priority
+                    inc.sla_due_at = compute_sla_due_at(new_priority, norm.reported_at)
+                existing_reasons = list(inc.priority_reasons or [])
+                for reason in state.get("priority_reasons", []) or []:
+                    if reason not in existing_reasons:
+                        existing_reasons.append(reason)
+                inc.priority_reasons = existing_reasons
 
             ticket = Ticket(
                 ticket_id=str(norm.ticket_id),
@@ -727,15 +760,30 @@ def create_app(
     ) -> list[dict[str, Any]]:
         q = db.query(Incident)
         if bbox:
-            parts = [float(x) for x in bbox.split(",")]
-            if len(parts) == 4:
-                min_lon, min_lat, max_lon, max_lat = parts
-                q = q.filter(
-                    Incident.longitude >= min_lon,
-                    Incident.longitude <= max_lon,
-                    Incident.latitude >= min_lat,
-                    Incident.latitude <= max_lat,
+            try:
+                parts = [float(x.strip()) for x in bbox.split(",")]
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid bbox parameter; expected minLon,minLat,maxLon,maxLat numbers.",
+                ) from exc
+            if len(parts) != 4:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid bbox parameter; expected 4 comma-separated coordinates.",
                 )
+            min_lon, min_lat, max_lon, max_lat = parts
+            if min_lon > max_lon or min_lat > max_lat:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Invalid bbox bounds; min must be <= max.",
+                )
+            q = q.filter(
+                Incident.longitude >= min_lon,
+                Incident.longitude <= max_lon,
+                Incident.latitude >= min_lat,
+                Incident.latitude <= max_lat,
+            )
         if category:
             q = q.filter(Incident.category == category)
         if priority:
@@ -747,15 +795,15 @@ def create_app(
         if ward_id:
             q = q.filter(Incident.ward_id == ward_id)
         if hours:
-            cutoff = datetime.utcnow() - timedelta(hours=hours)
+            cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=hours)
             q = q.filter(Incident.created_at >= cutoff)
         if language:
-            inc_ids = [
-                t.incident_id
-                for t in db.query(Ticket).filter(Ticket.detected_language == language).all()
-                if t.incident_id
-            ]
-            q = q.filter(Incident.incident_id.in_(inc_ids))
+            inc_subq = (
+                db.query(Ticket.incident_id)
+                .filter(Ticket.detected_language == language, Ticket.incident_id.isnot(None))
+                .subquery()
+            )
+            q = q.filter(Incident.incident_id.in_(inc_subq))
 
         rows = q.order_by(Incident.created_at.desc()).limit(limit).all()
         return [
@@ -898,35 +946,77 @@ def create_app(
         user: dict[str, Any] = Depends(require_roles("Admin", "Operator")),
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
-        REVIEWS_COUNTER.inc()
+        # B6: validate decision enum & override values
+        if req.decision not in ALLOWED_REVIEW_DECISIONS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid decision {req.decision!r}; allowed: {sorted(ALLOWED_REVIEW_DECISIONS)}.",
+            )
+        if req.department_override and req.department_override not in ALLOWED_DEPARTMENTS:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid department_override {req.department_override!r}.",
+            )
+        if req.priority_override and req.priority_override not in ALLOWED_PRIORITIES:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Invalid priority_override {req.priority_override!r}.",
+            )
+
         t = db.get(Ticket, ticket_id)
-        if t is None or workflow.checkpointer.load(ticket_id) is None:
+        if t is None:
+            raise HTTPException(status_code=404, detail="Review ticket not found")
+        # B6: require ticket to be genuinely pending (idempotent 409 on replay)
+        if not t.needs_human or t.human_decision is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Ticket is not pending human review or has already been decided.",
+            )
+        if workflow.checkpointer.load(ticket_id) is None:
             raise HTTPException(status_code=404, detail="Review checkpoint not found")
+
+        REVIEWS_COUNTER.inc()
+        old_dept = t.department
+        old_priority = t.priority
         resumed = workflow.resume(
             ticket_id,
             human_decision=req.decision,
             department_override=req.department_override,
             priority_override=req.priority_override,
         )
-        if t:
-            t.human_decision = req.decision
-            t.needs_human = False
-            t.department = resumed.get("department", t.department)
-            t.priority = resumed.get("priority", t.priority)
-            t.status = resumed.get("status", "dispatched")
-            t.audit_log = resumed.get("audit_log", t.audit_log)
-            if t.incident_id:
-                inc = db.get(Incident, t.incident_id)
-                if inc:
-                    inc.department = t.department
-                    inc.priority = t.priority
-                    inc.status = t.status
-            db.commit()
+        t.human_decision = req.decision
+        t.needs_human = False
+        t.department = resumed.get("department", t.department)
+        t.priority = resumed.get("priority", t.priority)
+        t.status = "rejected" if req.decision == "rejected" else resumed.get("status", "dispatched")
+        audit = list(resumed.get("audit_log", t.audit_log or []))
+        audit.append(
+            {
+                "node": "review_decision",
+                "operator": user["sub"],
+                "decision": req.decision,
+                "decided_at": datetime.now(UTC).isoformat(),
+                "old_department": old_dept,
+                "new_department": t.department,
+                "old_priority": old_priority,
+                "new_priority": t.priority,
+            }
+        )
+        t.audit_log = audit
+
+        # B7: rejecting one ticket must NOT resolve the whole incident
+        if t.incident_id and req.decision != "rejected":
+            inc = db.get(Incident, t.incident_id)
+            if inc:
+                inc.department = t.department
+                inc.priority = t.priority
+                inc.status = t.status
+        db.commit()
 
         await ws_manager.broadcast(
             {"type": "review_resolved", "ticket_id": ticket_id, "decision": req.decision}
         )
-        return {"ticket_id": ticket_id, "status": resumed.get("status"), "by": user["sub"]}
+        return {"ticket_id": ticket_id, "status": t.status, "by": user["sub"]}
 
     @app.get("/departments")
     def list_departments(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
@@ -1022,7 +1112,10 @@ def create_app(
         b = db.query(Briefing).filter(Briefing.briefing_date == briefing_date).first()
         if not b:
             raise HTTPException(status_code=404, detail="Briefing not found")
-        target = Path(b.html_path if fmt == "html" else b.pdf_path)
+        raw_path = b.html_path if fmt == "html" else b.pdf_path
+        if not raw_path:
+            raise HTTPException(status_code=404, detail="Briefing file missing")
+        target = Path(raw_path)
         if not target.exists():
             raise HTTPException(status_code=404, detail="Briefing file missing")
         return FileResponse(target, filename=target.name)

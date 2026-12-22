@@ -1,19 +1,22 @@
 """Fact-checker, HTML/PDF publisher, and Daily Briefing Graph."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 import html
 import json
 from pathlib import Path
 import re
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from reportlab.lib.pagesizes import letter
+from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 from sqlalchemy.orm import Session
 
 from services.briefing.aggregator import gather_24h_sql_metrics
 from services.common.models import Briefing
 from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def extract_authorized_numbers(metrics: dict[str, Any]) -> set[str]:
@@ -140,12 +143,12 @@ def publish_briefing_files(
     )
     html_path.write_text(html_body, encoding="utf-8")
 
-    c = canvas.Canvas(str(pdf_path), pagesize=letter)
-    y = 750
+    c = canvas.Canvas(str(pdf_path), pagesize=A4)
+    y = 800
     for line in markdown_text.splitlines():
         if y < 50:
             c.showPage()
-            y = 750
+            y = 800
         c.drawString(40, y, line[:95])
         y -= 15
     c.save()
@@ -161,7 +164,7 @@ def run_briefing_graph(
     draft_override: str | None = None,
 ) -> dict[str, Any]:
     """Execute the daily briefing graph with SQL fact-checking and HTML/PDF export."""
-    b_date = briefing_date or datetime.utcnow().strftime("%Y-%m-%d")
+    b_date = briefing_date or datetime.now(UTC).astimezone(IST).strftime("%Y-%m-%d")
     metrics = gather_24h_sql_metrics(session)
 
     top_cats = " ".join(metrics.get("by_category", {}).keys()) or "water roads emergency"

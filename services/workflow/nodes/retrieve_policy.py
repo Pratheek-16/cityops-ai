@@ -121,7 +121,13 @@ class HybridPolicyRetriever:
                 return False
             if language_filter and pol.get("language") != language_filter:
                 return False
-            if min_effective_date and pol.get("effective_date", "") < min_effective_date:
+            eff = pol.get("effective_date", "")
+            # B13: Never retrieve policies not yet in force or superseded
+            if eff and eff > date.today().isoformat():
+                return False
+            if pol.get("is_current") is False:
+                return False
+            if min_effective_date and eff < min_effective_date:
                 return False
             return True
 
@@ -189,34 +195,62 @@ def retrieve_policy_node(
     top_k: int = 3,
     mode: str = "hybrid_reranked",
 ) -> dict[str, Any]:
-    """Retrieve relevant policy evidence for the complaint."""
+    """Retrieve relevant policy evidence independently of predicted category (B11).
+
+    Flags for human review when the top retrieved department disagrees with the
+    classifier's predicted category.
+    """
     text = state.get("masked_text") or state["original_text"]
     en_text = state.get("english_translation", "")
-    cat = state.get("category")
+    predicted_cat = state.get("category")
+    retry_count = int(state.get("retry_count", 0))
 
-    # First try filtered by predicted category/department if available, else open search
+    # B12: Make each retry change retrieval inputs instead of repeating identically
+    effective_top_k = top_k + (retry_count * 2)
+    effective_mode = mode
+    retry_change: str | None = None
+    if retry_count == 1:
+        effective_mode = "vector_only"
+        retry_change = f"widened_top_k={effective_top_k},mode=vector_only"
+    elif retry_count >= 2:
+        effective_mode = "bm25_only"
+        en_text = f"{en_text} {predicted_cat.replace('_', ' ') if predicted_cat else ''}".strip()
+        retry_change = f"widened_top_k={effective_top_k},mode=bm25_only,expanded_query=category"
+
+    # B11: retrieve without filtering by predicted category so RAG can catch classifier mistakes
     evidence = retriever.retrieve(
         query_original=text,
         query_english=en_text,
-        department_filter=cat if cat in {
-            "water_sanitation", "roads_transport", "fire_emergency",
-            "electrical_power", "solid_waste",
-        } else None,
-        top_k=top_k,
-        mode=mode,
+        top_k=effective_top_k,
+        mode=effective_mode,
     )
-    if not evidence:
-        evidence = retriever.retrieve(
-            query_original=text, query_english=en_text, top_k=top_k, mode=mode
-        )
+
+    needs_human = bool(state.get("needs_human", False))
+    top_dept = evidence[0]["department"] if evidence else None
+    disagreement = bool(
+        predicted_cat and top_dept and top_dept != predicted_cat
+    )
+    if disagreement:
+        needs_human = True
 
     audit = list(state.get("audit_log", []))
     audit.append(
         {
             "node": "retrieve_policy",
-            "mode": mode,
+            "mode": effective_mode,
+            "top_k": effective_top_k,
+            "retry_count": retry_count,
+            "retry_change": retry_change,
             "evidence_count": len(evidence),
             "top_policy_id": evidence[0]["policy_id"] if evidence else None,
+            "predicted_category": predicted_cat,
+            "retrieved_department": top_dept,
+            "category_disagreement": disagreement,
         }
     )
-    return {**state, "policy_evidence": evidence, "audit_log": audit}
+    return {
+        **state,
+        "policy_evidence": evidence,
+        "needs_human": needs_human,
+        "audit_log": audit,
+    }

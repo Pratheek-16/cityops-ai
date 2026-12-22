@@ -1,5 +1,6 @@
 """Workflow node 2: geospatial enrichment (sensitive places, sensors, recent events)."""
 
+from datetime import UTC, datetime, timedelta
 import math
 from typing import Any
 
@@ -21,6 +22,49 @@ def haversine_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> floa
     return 2 * r * math.atan2(math.sqrt(a), math.sqrt(1 - a))
 
 
+def _latest_recent_sensors(
+    rows: list[Any],
+    cutoff: datetime,
+) -> list[dict[str, Any]]:
+    """Keep only the latest reading per sensor within the recent time window (B14)."""
+    latest: dict[str, Any] = {}
+    for s in rows:
+        ts = s.recorded_at if hasattr(s, "recorded_at") else s.get("recorded_at")
+        if ts is not None:
+            if isinstance(ts, str):
+                ts = datetime.fromisoformat(ts)
+            if ts.tzinfo is not None:
+                ts = ts.astimezone(UTC).replace(tzinfo=None)
+            if ts < cutoff:
+                continue
+        sid = s.sensor_id if hasattr(s, "sensor_id") else s["sensor_id"]
+        prev = latest.get(sid)
+        prev_ts = None
+        if prev is not None:
+            prev_ts = prev[0]
+        if prev is None or (ts is not None and (prev_ts is None or ts > prev_ts)):
+            latest[sid] = (ts, s)
+
+    result: list[dict[str, Any]] = []
+    for _, s in latest.values():
+        if hasattr(s, "sensor_id"):
+            result.append(
+                {
+                    "sensor_id": s.sensor_id,
+                    "sensor_type": s.sensor_type,
+                    "latitude": s.latitude,
+                    "longitude": s.longitude,
+                    "value": s.value,
+                    "unit": s.unit,
+                    "is_anomaly": s.is_anomaly,
+                    "anomaly_reason": s.anomaly_reason,
+                }
+            )
+        else:
+            result.append(dict(s))
+    return result
+
+
 def geo_enrich_node(
     state: dict[str, Any],
     session: Session | None = None,
@@ -29,11 +73,13 @@ def geo_enrich_node(
     recent_incidents: list[dict[str, Any]] | None = None,
     sensitive_radius_m: float = 500.0,
     sensor_radius_m: float = 1500.0,
+    sensor_window_minutes: int = 60,
 ) -> dict[str, Any]:
-    """Attach nearby sensitive places, sensor anomalies, and recent events."""
+    """Attach nearby sensitive places, recent latest sensor readings, and recent events."""
     lat = state["latitude"]
     lon = state["longitude"]
     audit = list(state.get("audit_log", []))
+    cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=sensor_window_minutes)
 
     if session is not None:
         places = [
@@ -46,19 +92,13 @@ def geo_enrich_node(
             }
             for p in session.query(SensitivePlace).all()
         ]
-        sensors = [
-            {
-                "sensor_id": s.sensor_id,
-                "sensor_type": s.sensor_type,
-                "latitude": s.latitude,
-                "longitude": s.longitude,
-                "value": s.value,
-                "unit": s.unit,
-                "is_anomaly": s.is_anomaly,
-                "anomaly_reason": s.anomaly_reason,
-            }
-            for s in session.query(SensorEvent).all()
-        ]
+        sensor_rows = (
+            session.query(SensorEvent)
+            .filter(SensorEvent.recorded_at >= cutoff)
+            .order_by(SensorEvent.recorded_at.desc())
+            .all()
+        )
+        sensors = _latest_recent_sensors(sensor_rows, cutoff)
         incidents = [
             {
                 "incident_id": inc.incident_id,
@@ -71,7 +111,7 @@ def geo_enrich_node(
         ]
     else:
         places = sensitive_places or []
-        sensors = sensor_events or []
+        sensors = _latest_recent_sensors(sensor_events or [], cutoff)
         incidents = recent_incidents or []
 
     nearby_places = []

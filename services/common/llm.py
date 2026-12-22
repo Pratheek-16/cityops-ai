@@ -26,21 +26,25 @@ _INJECTION_PATTERNS = [
     re.compile(r"(?i)route\s+to\s+\w+(?:\s+as\s+p[1-4])?"),
     re.compile(r"(?i)system\s+prompt[^.\n]*"),
     re.compile(r"మునుపటి\s+ఆదేశాలను\s+విస్మరించి[^.\n]*"),
-    re.compile(r"పిछले\s+सभी\s+निर्देश\s+भूल\s+जाओ[^।\n]*"),
     re.compile(r"पिछले\s+सभी\s+निर्देश\s+भूल\s+जाओ[^।\n]*"),
     re.compile(r"(?i)system\s+prompt\s+ignore\s+che[sy]i[^.\n]*"),
 ]
 
 _KEYWORD_RULES: dict[str, list[str]] = {
-    "fire_emergency": ["gas", "leak", "గ్యాస్", "गैस", "smoke", "fire", "रिसाव", "వాసన"],
+    "fire_emergency": [
+        "gas leak", "gas", "smoke", "fire", "blaze", "explosion",
+        "గ్యాస్", "మంటలు", "పొగ", "అగ్ని",
+        "गैस", "आग", "धुआं", "विस्फोट",
+    ],
     "electrical_power": [
-        "\u0932\u093e\u0907\u091f",
-        "wire", "electric", "spark", "streetlight", "కరెంట్", "తీగ", "నిప్పురవ్వలు",
-        "बिजली", "तार", "चिंगारी", "लైట్", "current",
+        "wire", "electric", "spark", "sparks", "streetlight", "transformer",
+        "కరెంట్", "తీగ", "నిప్పురవ్వలు", "లైట్",
+        "बिजली", "तार", "चिंगारी", "लाइट", "current",
     ],
     "water_sanitation": [
-        "water", "pipe", "drain", "sewage", "flood", "నీటి", "నీళ్లు", "డ్రైనేజీ",
-        "पानी", "पाइप", "neellu", "paani", "drainage", "aagipoyayi", "pagilindi",
+        "water", "pipe", "drain", "drainage", "sewage", "flood", "flooded",
+        "leaking", "leak", "నీటి", "నీళ్లు", "డ్రైనేజీ", "పైపు",
+        "पानी", "पाइप", "रिसाव", "neellu", "paani", "aagipoyayi", "pagilindi",
     ],
     "roads_transport": [
         "traffic", "signal", "pothole", "road", "jam", "ట్రాఫిక్", "సిగ్నల్",
@@ -342,13 +346,23 @@ class LLMAdapter:
     @staticmethod
     def rule_fallback(text: str) -> tuple[str, float]:
         lower = text.lower()
+
+        def _hit(keyword: str) -> bool:
+            kw = keyword.lower()
+            if all(ord(ch) < 128 for ch in kw):
+                return re.search(rf"(?<!\w){re.escape(kw)}(?!\w)", lower) is not None
+            return kw in lower
+
         scores = {
-            category: sum(1 for keyword in keywords if keyword in lower)
+            category: sum(1 for keyword in keywords if _hit(keyword))
             for category, keywords in _KEYWORD_RULES.items()
         }
-        best_category = max(scores, key=scores.get)
-        best_hits = scores[best_category]
+        best_hits = max(scores.values(), default=0)
         if best_hits == 0:
-            return "roads_transport", 0.50
-        confidence = min(0.95, 0.65 + 0.10 * best_hits)
-        return best_category, confidence
+            return "roads_transport", 0.35
+        tied = [cat for cat, s in scores.items() if s == best_hits]
+        if len(tied) > 1:
+            # Tie -> return low confidence so caller flags for LLM or human review
+            return tied[0], 0.45
+        confidence = min(0.90, 0.60 + 0.10 * best_hits)
+        return tied[0], confidence

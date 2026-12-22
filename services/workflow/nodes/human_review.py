@@ -6,12 +6,21 @@ from services.common.config import get_settings
 
 
 def should_interrupt(state: dict[str, Any]) -> bool:
-    """Return True when human review is required and not yet decided."""
+    """Return True when human review is required and not yet decided.
+
+    For duplicate reports (B8), only interrupt when the report caused a
+    priority escalation or was explicitly flagged (e.g. gray-zone merge),
+    avoiding review-queue flooding on P1 bursts.
+    """
     if state.get("human_decision"):
+        return False
+    if state.get("needs_human"):
+        return True
+    if state.get("duplicate_of") and not state.get("priority_escalated"):
         return False
     threshold = get_settings().classifier_confidence_threshold
     low_conf = float(state.get("category_confidence", 1.0)) < threshold
-    return bool(state.get("needs_human") or state.get("priority") == "P1" or low_conf)
+    return bool(state.get("priority") == "P1" or low_conf)
 
 
 def human_review_node(state: dict[str, Any]) -> dict[str, Any]:

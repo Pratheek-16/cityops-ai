@@ -3,10 +3,17 @@
 import re
 
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_PHONE_RE = re.compile(r"(?:\+?91[-\s]?)?\b[6-9]\d{9}\b|\b\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\b")
-_AADHAAR_RE = re.compile(r"\b\d{4}[-\s]?\d{4}[-\s]?\d{4}\b")
+_AADHAAR_RE = re.compile(r"\b\d{4}[-\s]\d{4}[-\s]\d{4}\b|\b\d{12}\b")
+_PHONE_RE = re.compile(
+    r"(?:\+91[-\s]?)?[6-9]\d{4}[-\s]?\d{5}\b"  # Indian mobile (incl. +91 98765 43210)
+    r"|\b0\d{2,4}[-\s]\d{3,4}[-\s]\d{4}\b"     # Indian landline (e.g. 040-2345-6789)
+    r"|\b\d{3}[-.\s]\d{3}[-.\s]\d{4}\b"        # Standard 10-digit with separators
+)
 _NAME_PATTERNS = [
-    re.compile(r"(?i)\b(?:my name is|i am|this is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)"),
+    # Case-insensitive trigger phrase, case-SENSITIVE capitalized name (avoids "This is urgent" / "I am worried")
+    re.compile(
+        r"\b(?:[Mm]y name is|[Ii] am|[Tt]his is)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\b"
+    ),
     re.compile(r"(?:నా పేరు|మేరా నామ్|मेरा नाम)\s+([^\s,।.]+(?:\s+[^\s,।.]+)?)"),
 ]
 

@@ -1,0 +1,40 @@
+# Multilingual hazard lexicon for rule-based priority scoring (B1/B2).
+# Weights represent the boost added when a term matches in either original_text
+# or english_translation. Total hazard boost is capped to resist keyword stuffing (S7).
+max_total_boost: 35
+
+terms:
+  - group: fire_and_smoke
+    weight: 25
+    en: ["fire", "smoke", "burning", "blaze", "flames"]
+    te: ["మంటలు", "పొగ", "అగ్ని"]
+    hi: ["आग", "धुआं", "जल"]
+    mixed: ["fire", "manta", "aag"]
+
+  - group: people_trapped
+    weight: 25
+    en: ["trapped", "stuck inside", "collapse", "collapsed"]
+    te: ["చిక్కుకున్నారు", "కూలిపోయింది"]
+    hi: ["फंसे", "गिर गई", "ढह"]
+    mixed: ["trapped", "chikkukunnaru", "phanse"]
+
+  - group: gas_or_explosion
+    weight: 25
+    en: ["gas leak", "explosion", "cylinder blast", "gas odor", "gas smell"]
+    te: ["గ్యాస్ లీక్", "పేలుడు", "గ్యాస్ వాసన"]
+    hi: ["गैस रिसाव", "विस्फोट", "गैस की बदबू", "धमाका"]
+    mixed: ["gas leak", "blast"]
+
+  - group: electrocution_live_wire
+    weight: 25
+    en: ["live wire", "live electric wire", "electrocution", "sparking", "sparks", "spark"]
+    te: ["కరెంట్ తీగ", "నిప్పురవ్వలు", "విద్యుత్ షాక్"]
+    hi: ["बिजली का तार", "चिंगारी", "करंट", "शॉक"]
+    mixed: ["current wire", "sparks", "electric shock"]
+
+  - group: flood_or_burst_main
+    weight: 20
+    en: ["burst", "flooded", "flood", "water main burst"]
+    te: ["పగిలింది", "వరద", "మునిగిపోయింది"]
+    hi: ["फट गई", "बाढ़", "पानी भर गया"]
+    mixed: ["pagilindi", "flood", "burst"]

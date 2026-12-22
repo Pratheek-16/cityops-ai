@@ -86,6 +86,7 @@ def dedupe_node(
             best_match = {**p, "score": score, "distance_m": round(dist, 1)}
 
     duplicate_of: str | None = None
+    pending_merge_of: str | None = None
     needs_human = bool(state.get("needs_human", False))
     decision = "new_incident"
 
@@ -97,10 +98,24 @@ def dedupe_node(
             registry[incident_id]["report_count"] += 1
             registry[incident_id]["ticket_ids"].append(state["ticket_id"])
     elif best_match and best_score >= gray_zone_threshold:
-        incident_id = best_match["incident_id"]
-        duplicate_of = incident_id
+        # B9: Do NOT auto-merge gray-zone matches before a decision.
+        # Hold the ticket in pending_merge state with its own incident_id candidate.
+        pending_merge_of = best_match["incident_id"]
+        incident_id = str(uuid.uuid4())
         needs_human = True
-        decision = "gray_zone_human_review"
+        decision = "gray_zone_pending_merge"
+        registry[incident_id] = {
+            "incident_id": incident_id,
+            "title": en_text or text[:120],
+            "category": cat,
+            "ward_id": state.get("ward_id"),
+            "latitude": lat,
+            "longitude": lon,
+            "report_count": 1,
+            "ticket_ids": [state["ticket_id"]],
+            "related_history": related_history,
+            "pending_merge_of": pending_merge_of,
+        }
     else:
         incident_id = str(uuid.uuid4())
         registry[incident_id] = {
@@ -135,6 +150,7 @@ def dedupe_node(
             "node": "dedupe",
             "decision": decision,
             "incident_id": incident_id,
+            "pending_merge_of": pending_merge_of,
             "best_score": best_score,
             "related_history_count": len(related_history),
         }
@@ -144,6 +160,7 @@ def dedupe_node(
         **state,
         "incident_id": incident_id,
         "duplicate_of": duplicate_of,
+        "pending_merge_of": pending_merge_of,
         "related_history": related_history,
         "needs_human": needs_human,
         "audit_log": audit,

@@ -67,26 +67,33 @@ production implementation.
 
 | Item | Audit requirement | Status |
 |---|---|---|
-| B1 | Replace English substring hazard scoring with configurable multilingual, word-boundary hazard terms and weights. | Open |
-| B2 | Ensure priority is consistent for equivalent complaints across English, Telugu, Hindi, and mixed language. | Open |
-| B3 | Use boundary-aware category fallback, resolve ties reliably, and avoid routing ordinary pipe leaks to fire. | Open |
-| B4 | Correct mixed-script literals and test that string literals do not combine Telugu and Devanagari scripts. | Open |
-| B5 | Fix false-positive PII masking and cover international/spaced mobile and landline formats. | Open |
-| B6 | Validate review decisions and overrides, require pending reviews, prevent repeat dispatch, and audit operator changes. | Open |
-| B7 | Define and enforce incident/ticket status transitions; rejection must not resolve the entire incident. | Open |
-| B8 | Prevent duplicate P1 reports from generating repeated review tasks. | Open |
-| B9 | Keep gray-zone duplicate reports pending until a reviewer/judge confirms the merge. | Open |
-| B10 | Prevent incident priority from decreasing automatically and append priority reasons. | Open |
-| B11 | Retrieve policy evidence independently of predicted category and validate policy support/category disagreement. | Open |
-| B12 | Remove identical no-op retries or make each retry change retrieval inputs and record that change. | Open |
-| B13 | Wire weather, SLA age, effective-date/version policy behavior, and current-policy selection to real data. | Open |
-| B14 | Query recent/latest sensor readings and nearby PostGIS entities instead of using stale startup snapshots/full-table reads. | Open |
-| B15 | Preserve cross-channel duplicate receipts as linked corroborating tickets; do not silently discard them. | Open |
-| B16 | Reuse SQLAlchemy engines/session factories per database URL. | Open |
-| B17 | Use consistent timezone-aware briefing windows, correct rendering/fonts, and a verifiable structured-facts check. | Open |
-| B18 | Validate bounding boxes, filter language in SQL, and use indexed PostGIS spatial queries. | Open |
-| B19 | Return a clean 404 when a requested briefing export is missing. | Open |
-| B20 | Calculate SLA deadlines using the applicable policy/department priority SLA instead of a fixed four hours. | Open |
+| B1 | Replace English substring hazard scoring with configurable multilingual, word-boundary hazard terms and weights. | Fixed (`config/hazards.yaml`, word-boundary Latin + Indic match on original and translation; regression test passing) |
+| B2 | Ensure priority is consistent for equivalent complaints across English, Telugu, Hindi, and mixed language. | Fixed (parametrized `en`/`te`/`hi`/`mixed` regression tests passing with empty translation) |
+| B3 | Use boundary-aware category fallback, resolve ties reliably, and avoid routing ordinary pipe leaks to fire. | Fixed (word-boundary ASCII matching, tie-breaking low confidence, regression test passing) |
+| B4 | Correct mixed-script literals and test that string literals do not combine Telugu and Devanagari scripts. | Fixed (mixed-script typos corrected in `services/common/llm.py`; script-purity regression test passing) |
+| B5 | Fix false-positive PII masking and cover international/spaced mobile and landline formats. | Fixed (case-sensitive name group, `+91`/spaced mobile and landline patterns; regression test passing) |
+| B6 | Validate review decisions and overrides, require pending reviews, prevent repeat dispatch, and audit operator changes. | Fixed (enum/allowlist validation 422, pending check & replay 409, operator/old/new audit log; regression test passing) |
+| B7 | Define and enforce incident/ticket status transitions; rejection must not resolve the entire incident. | Fixed (rejection sets ticket `status="rejected"` and leaves parent incident untouched; regression test passing) |
+| B8 | Prevent duplicate P1 reports from generating repeated review tasks. | Fixed (`should_interrupt` skips P1 interrupt on duplicates without priority escalation; regression test passing) |
+| B9 | Keep gray-zone duplicate reports pending until a reviewer/judge confirms the merge. | Fixed (`dedupe_node` sets `pending_merge_of` without auto-merging or incrementing `report_count`; regression test passing) |
+| B10 | Prevent incident priority from decreasing automatically and append priority reasons. | Fixed (`max` priority rank and deduplicated reason append in `prioritize_node` and API; regression test passing) |
+| B11 | Retrieve policy evidence independently of predicted category and validate policy support/category disagreement. | Fixed (`retrieve_policy_node` retrieves without category filter and flags `category_disagreement`; regression test passing) |
+| B12 | Remove identical no-op retries or make each retry change retrieval inputs and record that change. | Fixed (retries widen `top_k`, switch `vector_only`/`bm25_only`, expand query, and log `retry_change`; regression test passing) |
+| B13 | Wire weather, SLA age, effective-date/version policy behavior, and current-policy selection to real data. | Partially fixed (future `effective_date` and `is_current=False` filtered in retriever; live weather adapter & `sla_age_hours` DB wiring remain open) |
+| B14 | Query recent/latest sensor readings and nearby PostGIS entities instead of using stale startup snapshots/full-table reads. | Partially fixed (`geo_enrich_node` filters to recent 60m window and keeps latest per sensor; PostGIS `ST_DWithin` query remains open for live DB verification) |
+| B15 | Preserve cross-channel duplicate receipts as linked corroborating tickets; do not silently discard them. | Open (scheduled follow-up; existing import dedupe logs to original ticket audit log) |
+| B16 | Reuse SQLAlchemy engines/session factories per database URL. | Fixed (module-level `_ENGINES`/`_SESSION_FACTORIES` caches; regression test passing) |
+| B17 | Use consistent timezone-aware briefing windows, correct rendering/fonts, and a verifiable structured-facts check. | Partially fixed (tz-aware UTC→IST date/window and A4 PDF; Noto Sans Telugu/Devanagari font embedding and markdown→HTML structured-facts check remain open) |
+| B18 | Validate bounding boxes, filter language in SQL, and use indexed PostGIS spatial queries. | Partially fixed (`bbox` validated 400 and `language` filtered via SQL subquery; PostGIS GiST verification pending live DB) |
+| B19 | Return a clean 404 when a requested briefing export is missing. | Fixed (null-check before `Path(...)` in `download_briefing`; regression test passing) |
+| B20 | Calculate SLA deadlines using the applicable policy/department priority SLA instead of a fixed four hours. | Fixed (`compute_sla_due_at()` wired into `Incident` creation in `services/api/main.py`; regression test passing) |
+
+### Phase 2 implementation and verification
+
+- Added [`tests/test_phase2_bugs_regression.py`](../tests/test_phase2_bugs_regression.py) with 18 regression tests covering B1–B12, B14, B16, B18–B20.
+- `python -m pytest -q`: **52 passed, 829 warnings** (up from 34 passed in Phase 1).
+- `python -m ruff check . --statistics`: **74 findings** (down from 75 in Phase 1 and 89 at Phase 0 baseline; cleanup scheduled for Phase 5 / G10).
+- Remaining open/partial Phase 2 sub-items: B13 (live weather adapter + `sla_age_hours` DB wiring), B14 (PostGIS `ST_DWithin` verification on Postgres), B15 (cross-channel corroborating tickets), B17 (Noto Sans Indic PDF fonts + structured-facts check), B18 (PostGIS GiST verification on Postgres).
 
 ## Phase 3: Security
 
