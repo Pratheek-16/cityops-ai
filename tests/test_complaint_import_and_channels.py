@@ -8,10 +8,10 @@ from openpyxl import Workbook
 from pypdf import PdfWriter
 from reportlab.pdfgen import canvas
 
-from services.api.main import create_app
 from services.common.database import get_session_factory
 from services.common.models import Incident, SensitivePlace, Ticket, Ward
 from services.ingestion.file_import import infer_mapping, parse_upload
+from tests.fakes import build_test_app
 
 
 def test_csv_and_excel_import_mapping() -> None:
@@ -61,7 +61,10 @@ def test_csv_and_excel_import_mapping() -> None:
 
 def test_upload_replace_and_cross_channel_duplicate_suppression(tmp_path: Path) -> None:
     database_url = f"sqlite:///{tmp_path / 'imports.db'}"
-    app = create_app(database_url=database_url)
+    app, _ = build_test_app(
+        database_url=database_url,
+        seed_data_dir=tmp_path / "seed-data",
+    )
 
     async def run() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -85,7 +88,7 @@ def test_upload_replace_and_cross_channel_duplicate_suppression(tmp_path: Path) 
                 b"phone,C-101,2026-12-21T10:00:00\n"
                 b"Water is leaking from the same pipe,17.704,83.300,"
                 b"whatsapp,C-202,2026-12-21T10:05:00\n"
-                b"Traffic signal is out at the main junction,17.704,83.300,"
+                b"Traffic signal is out at the main junction,17.710,83.310,"
                 b"online review,C-101,2026-12-21T10:06:00\n"
             )
 

@@ -1,18 +1,17 @@
 """Workflow node 9: dispatch department ticket, emit Kafka event, webhook/email stub."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from services.common.config import get_settings
-from services.ingestion.kafka_client import InMemoryBroker
+from services.common.events import EventPublisher
 
 
 def dispatch_node(
     state: dict[str, Any],
-    broker: InMemoryBroker | None = None,
-    dispatched_log: list[dict[str, Any]] | None = None,
+    broker: EventPublisher,
 ) -> dict[str, Any]:
-    """Emit tickets.events message, trigger webhook/email stub, and finalize audit log."""
+    """Emit a durable department-dispatch event and finalize the audit log."""
     settings = get_settings()
     audit = list(state.get("audit_log", []))
 
@@ -26,23 +25,13 @@ def dispatch_node(
         "department": state.get("department", "escalated"),
         "priority": state.get("priority", "P3"),
         "detected_language": state.get("detected_language", "en"),
-        "original_text": state.get("original_text", ""),
+        "masked_text": state.get("masked_text", state.get("original_text", "")),
         "english_translation": state.get("english_translation", ""),
         "cited_policy": state.get("cited_policy"),
-        "dispatched_at": datetime.utcnow().isoformat(),
+        "dispatched_at": datetime.now(UTC).isoformat(),
     }
 
-    if broker is not None:
-        broker.publish(settings.kafka_topic_tickets_events, event_payload)
-
-    if dispatched_log is not None:
-        dispatched_log.append(
-            {
-                "channel": "webhook_email_stub",
-                "recipient_dept": event_payload["department"],
-                "ticket_id": event_payload["ticket_id"],
-            }
-        )
+    broker.publish(settings.kafka_topic_tickets_events, event_payload)
 
     audit.append(
         {

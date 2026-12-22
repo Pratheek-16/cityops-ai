@@ -96,10 +96,12 @@ class Ticket(Base):
     __tablename__ = "tickets"
     __table_args__ = (
         UniqueConstraint("source", "external_id", name="uq_ticket_source_external_id"),
+        UniqueConstraint("ingestion_id", name="uq_ticket_ingestion_id"),
     )
 
     ticket_id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     external_id = Column(String(64), nullable=True)
+    ingestion_id = Column(String(64), nullable=True)
     incident_id = Column(String(36), ForeignKey("incidents.incident_id"), nullable=True, index=True)
     source = Column(String(32), nullable=False, default="web")
     original_text = Column(Text, nullable=False)

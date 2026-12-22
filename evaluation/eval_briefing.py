@@ -8,7 +8,8 @@ from data.generators.seed_all import seed_database
 from services.briefing.graph import fact_check_briefing, run_briefing_graph
 from services.common.database import get_engine, get_session_factory
 from services.common.models import Base
-from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+from services.normalizer.translator import Translator
+from tests.fakes import InMemoryTranslationCache, build_test_retriever, fixture_translate
 
 
 def evaluate_briefing(
@@ -20,10 +21,17 @@ def evaluate_briefing(
     engine = get_engine(db_url)
     Base.metadata.create_all(engine)
     session_factory = get_session_factory(db_url)
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
+    retriever = build_test_retriever()
 
     with session_factory() as session:
-        seed_database(session)
+        seed_database(
+            session,
+            translator=Translator(
+                cache=InMemoryTranslationCache(),
+                llm_translate_fn=fixture_translate,
+            ),
+            retriever=build_test_retriever(),
+        )
         session.commit()
         res = run_briefing_graph(
             session,

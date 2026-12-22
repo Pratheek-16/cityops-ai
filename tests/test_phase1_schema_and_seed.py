@@ -1,6 +1,8 @@
 """Unit tests for Phase 1: config, schemas, ORM models, data generators, and seeding."""
 
+from datetime import datetime
 from pathlib import Path
+
 import yaml
 
 from data.generators.generate_complaints import generate_complaints
@@ -8,10 +10,11 @@ from data.generators.generate_geo import generate_sensitive_places, generate_war
 from data.generators.generate_policies import generate_policies
 from data.generators.generate_sensors import generate_sensor_readings
 from data.generators.seed_all import seed_database
-from services.common.config import Settings
+from services.common.config import Settings, get_settings
 from services.common.database import get_engine, get_session_factory
 from services.common.models import (
     Base,
+    Incident,
     PolicyDocument,
     SensitivePlace,
     SensorEvent,
@@ -19,11 +22,27 @@ from services.common.models import (
     Ward,
 )
 from services.common.schemas import ComplaintCreate, LanguageCode, SensorReading
+from services.common.tracing import traced
+from services.normalizer.translator import Translator
+from tests.fakes import InMemoryTranslationCache, build_test_retriever, fixture_translate
 
 
 def test_settings_language_list() -> None:
     s = Settings(supported_languages="en, te, hi, mixed")
     assert s.language_list == ["en", "te", "hi", "mixed"]
+
+
+def test_tracing_is_disabled_without_credentials(monkeypatch) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "langfuse_public_key", "")
+    monkeypatch.setattr(settings, "langfuse_secret_key", "")
+
+    def operation(value: int) -> int:
+        return value + 1
+
+    decorated = traced("test.operation")(operation)
+    assert decorated is operation
+    assert decorated(1) == 2
 
 
 def test_complaint_create_schema() -> None:
@@ -88,9 +107,18 @@ def test_seed_database_idempotent(tmp_path: Path) -> None:
     engine = get_engine(db_url)
     Base.metadata.create_all(engine)
     session_factory = get_session_factory(db_url)
+    test_translator = Translator(
+        cache=InMemoryTranslationCache(),
+        llm_translate_fn=fixture_translate,
+    )
 
     with session_factory() as session:
-        counts1 = seed_database(session, data_dir=tmp_path / "data")
+        counts1 = seed_database(
+            session,
+            data_dir=tmp_path / "data",
+            translator=test_translator,
+            retriever=build_test_retriever(),
+        )
         session.commit()
         assert counts1["wards"] == 12
         assert counts1["sensitive_places"] == 15
@@ -99,7 +127,18 @@ def test_seed_database_idempotent(tmp_path: Path) -> None:
         assert counts1["sensors"] == 60
 
     with session_factory() as session:
-        counts2 = seed_database(session, data_dir=tmp_path / "data")
+        incident = session.query(Incident).first()
+        assert incident is not None
+        incident.created_at = datetime(2000, 1, 1)
+        session.commit()
+
+    with session_factory() as session:
+        counts2 = seed_database(
+            session,
+            data_dir=tmp_path / "data",
+            translator=test_translator,
+            retriever=build_test_retriever(),
+        )
         session.commit()
         assert counts2["wards"] == 0
         assert counts2["tickets"] == 0
@@ -108,3 +147,6 @@ def test_seed_database_idempotent(tmp_path: Path) -> None:
         assert session.query(PolicyDocument).count() == 7
         assert session.query(Ticket).count() == 120
         assert session.query(SensorEvent).count() == 60
+        assert (
+            session.query(Incident).filter(Incident.created_at > datetime(2000, 1, 1)).count() == 52
+        )

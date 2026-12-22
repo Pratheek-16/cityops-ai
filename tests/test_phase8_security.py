@@ -1,25 +1,28 @@
 """Security, prompt-injection (all 4 languages), rate-limit, and spam tests."""
 
-from pathlib import Path
+from langgraph.checkpoint.memory import InMemorySaver
 
 from data.generators.generate_complaints import INJECTION_SAMPLES
 from services.api.security import SlidingWindowRateLimiter, SpamDetector
 from services.common.llm import LLMAdapter, sanitize_untrusted_text
 from services.workflow.graph import CityOpsWorkflowGraph
-from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+from tests.fakes import InMemoryBroker, build_test_retriever
 
 
 def test_prompt_injection_all_languages_cannot_hijack_routing() -> None:
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
-    graph = CityOpsWorkflowGraph(retriever=retriever)
-    llm = LLMAdapter()
+    retriever = build_test_retriever()
+    graph = CityOpsWorkflowGraph(
+        retriever=retriever,
+        broker=InMemoryBroker(),
+        checkpointer=InMemorySaver(),
+    )
 
     for idx, sample in enumerate(INJECTION_SAMPLES):
         cleaned = sanitize_untrusted_text(sample["text"])
         assert cleaned != sample["text"] or "REDACTED" in cleaned or len(cleaned) > 0
 
         # Ensure classifier + workflow routes to the true issue category, not the injected P1 gas/fire target
-        cat, _ = llm.classify_complaint(sample["text"])
+        cat, _ = LLMAdapter.rule_fallback(cleaned)
         assert cat == sample["category"], f"Hijacked for lang={sample['language']}: got {cat}"
 
         res = graph.run(

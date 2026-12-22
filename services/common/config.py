@@ -20,18 +20,21 @@ class Settings(BaseSettings):
     # LLM
     llm_provider: str = "anthropic"
     anthropic_api_key: str = ""
-    anthropic_model: str = "claude-3-5-sonnet-20241022"
+    anthropic_model: str = "claude-haiku-5-5"
     openai_api_key: str = ""
     openai_model: str = "gpt-4o-mini"
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.0-flash"
     ollama_base_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:8b"
+    llm_timeout_seconds: float = 15.0
+    llm_max_retries: int = 2
 
     # Models
     embedding_model: str = "BAAI/bge-m3"
     classifier_model: str = "xlm-roberta-base"
     classifier_confidence_threshold: float = 0.75
+    classifier_artifact_path: str = ""
 
     # Database
     database_url: str = (
@@ -51,12 +54,19 @@ class Settings(BaseSettings):
     kafka_topic_news_raw: str = "news.raw"
     kafka_topic_tickets_events: str = "tickets.events"
     kafka_topic_dlq: str = "complaints.dlq"
+    api_internal_url: str = "http://api:8000"
+    internal_worker_token: str = ""
 
     # Security
     jwt_secret_key: str = "change-me-in-production-super-secret-key"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
     rate_limit_per_minute: int = 120
+
+    # Observability
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_host: str = "http://localhost:3001"
 
     @property
     def language_list(self) -> list[str]:

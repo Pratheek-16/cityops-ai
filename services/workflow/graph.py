@@ -1,12 +1,17 @@
-"""9-node CityOps Ticket Workflow with conditional edges, retries, and checkpointing."""
+"""LangGraph-based CityOps ticket workflow with checkpointed human review."""
 
 from typing import Any, TypedDict
 
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
+
 from models.classifier import MultilingualClassifier
 from services.common.embeddings import MultilingualEmbedder
+from services.common.events import EventPublisher
 from services.common.llm import LLMAdapter
+from services.common.tracing import traced
 from services.common.vector_store import VectorStore
-from services.ingestion.kafka_client import InMemoryBroker
 from services.workflow.nodes.classify import classify_node
 from services.workflow.nodes.dedupe import dedupe_node
 from services.workflow.nodes.dispatch import dispatch_node
@@ -35,6 +40,7 @@ class TicketState(TypedDict, total=False):
     reported_at: str
     category: str
     category_confidence: float
+    classification_source: str
     incident_id: str
     duplicate_of: str | None
     related_history: list[str]
@@ -58,110 +64,163 @@ class TicketState(TypedDict, total=False):
     audit_log: list[dict[str, Any]]
 
 
-class CheckpointStore:
-    """In-memory / SQLite-compatible checkpointer for paused workflow states."""
+class WorkflowCheckpointer:
+    """Expose pending review snapshots from the configured LangGraph saver."""
 
-    def __init__(self) -> None:
-        self._checkpoints: dict[str, TicketState] = {}
+    def __init__(self, saver: BaseCheckpointSaver) -> None:
+        self.saver = saver
+        self.graph: Any | None = None
 
-    def save(self, ticket_id: str, state: TicketState) -> None:
-        self._checkpoints[ticket_id] = dict(state)
+    def bind(self, graph: Any) -> None:
+        self.graph = graph
 
     def load(self, ticket_id: str) -> TicketState | None:
-        s = self._checkpoints.get(ticket_id)
-        return dict(s) if s is not None else None
-
-    def delete(self, ticket_id: str) -> None:
-        self._checkpoints.pop(ticket_id, None)
-
-    def clear(self) -> None:
-        self._checkpoints.clear()
+        if self.graph is None:
+            raise RuntimeError("Workflow graph is not bound to its checkpointer.")
+        snapshot = self.graph.get_state(_thread_config(ticket_id))
+        if not snapshot.values:
+            return None
+        state = dict(snapshot.values)
+        state["interrupted"] = self._has_interrupt(snapshot)
+        return state
 
     def list_pending(self) -> list[TicketState]:
-        return [dict(s) for s in self._checkpoints.values() if s.get("interrupted")]
+        pending: list[TicketState] = []
+        seen_threads: set[str] = set()
+        for checkpoint in self.saver.list(None):
+            configurable = checkpoint.config.get("configurable", {})
+            thread_id = configurable.get("thread_id")
+            if not thread_id or thread_id in seen_threads:
+                continue
+            seen_threads.add(thread_id)
+            if self.graph is None:
+                raise RuntimeError("Workflow graph is not bound to its checkpointer.")
+            snapshot = self.graph.get_state(_thread_config(thread_id))
+            if self._has_interrupt(snapshot):
+                state = dict(snapshot.values)
+                state["interrupted"] = True
+                pending.append(state)
+        return pending
+
+    @staticmethod
+    def _has_interrupt(snapshot: Any) -> bool:
+        return any(bool(task.interrupts) for task in snapshot.tasks)
+
+    def clear_pending(self) -> None:
+        for state in self.list_pending():
+            self.saver.delete_thread(state["ticket_id"])
+
+
+def _thread_config(ticket_id: str) -> dict[str, dict[str, str]]:
+    return {"configurable": {"thread_id": ticket_id}}
 
 
 class CityOpsWorkflowGraph:
-    """Orchestrates the 9-node ticket pipeline with interrupt-based HITL."""
+    """Compile and run the ticket workflow with LangGraph checkpoint semantics."""
 
     def __init__(
         self,
         retriever: HybridPolicyRetriever,
+        *,
+        broker: EventPublisher,
+        checkpointer: BaseCheckpointSaver,
         vector_store: VectorStore | None = None,
         embedder: MultilingualEmbedder | None = None,
         classifier: MultilingualClassifier | None = None,
         llm: LLMAdapter | None = None,
-        broker: InMemoryBroker | None = None,
-        checkpointer: CheckpointStore | None = None,
         sensitive_places: list[dict[str, Any]] | None = None,
         sensor_events: list[dict[str, Any]] | None = None,
     ) -> None:
         self.retriever = retriever
-        self.vector_store = vector_store or VectorStore()
-        self.embedder = embedder or MultilingualEmbedder()
+        self.vector_store = vector_store or retriever.vector_store
+        self.embedder = embedder or retriever.embedder
         self.classifier = classifier
         self.llm = llm or LLMAdapter()
-        self.broker = broker or InMemoryBroker()
-        self.checkpointer = checkpointer or CheckpointStore()
+        self.broker = broker
+        self.checkpointer = WorkflowCheckpointer(checkpointer)
         self.sensitive_places = sensitive_places or []
         self.sensor_events = sensor_events or []
         self.incidents_registry: dict[str, dict[str, Any]] = {}
-        self.dispatched_log: list[dict[str, Any]] = []
+        self.graph = self._compile(checkpointer)
+        self.checkpointer.bind(self.graph)
 
+    def _compile(self, saver: BaseCheckpointSaver) -> Any:
+        builder = StateGraph(TicketState)
+
+        builder.add_node(
+            "classify",
+            lambda state: classify_node(state, classifier=self.classifier, llm=self.llm),
+        )
+        builder.add_node(
+            "geo_enrich",
+            lambda state: geo_enrich_node(
+                state,
+                sensitive_places=self.sensitive_places,
+                sensor_events=self.sensor_events,
+            ),
+        )
+        builder.add_node(
+            "dedupe",
+            lambda state: dedupe_node(
+                state,
+                vector_store=self.vector_store,
+                embedder=self.embedder,
+                incidents_registry=self.incidents_registry,
+            ),
+        )
+        builder.add_node("duplicate_priority", self._prioritize_duplicate)
+        builder.add_node(
+            "retrieve_policy",
+            lambda state: retrieve_policy_node(state, retriever=self.retriever),
+        )
+        builder.add_node("route", route_node)
+        builder.add_node("prioritize", self._prioritize_incident)
+        builder.add_node("validate", validate_node)
+        builder.add_node("human_review", self._human_review)
+        builder.add_node("dispatch", self._dispatch)
+
+        builder.add_edge(START, "classify")
+        builder.add_edge("classify", "geo_enrich")
+        builder.add_edge("geo_enrich", "dedupe")
+        builder.add_conditional_edges(
+            "dedupe",
+            lambda state: "duplicate_priority" if state.get("duplicate_of") else "retrieve_policy",
+            {
+                "duplicate_priority": "duplicate_priority",
+                "retrieve_policy": "retrieve_policy",
+            },
+        )
+        builder.add_edge("duplicate_priority", "human_review")
+        builder.add_edge("retrieve_policy", "route")
+        builder.add_edge("route", "prioritize")
+        builder.add_edge("prioritize", "validate")
+        builder.add_conditional_edges(
+            "validate",
+            lambda state: (
+                "human_review"
+                if state.get("validation_passed") or state.get("department") == "escalated"
+                else "retrieve_policy"
+            ),
+            {"human_review": "human_review", "retrieve_policy": "retrieve_policy"},
+        )
+        builder.add_edge("human_review", "dispatch")
+        builder.add_edge("dispatch", END)
+        return builder.compile(checkpointer=saver)
+
+    @traced("cityops.workflow.run")
     def run(self, initial_state: TicketState) -> TicketState:
-        """Execute workflow up to dispatch or human_review interrupt."""
+        """Run until dispatch or a checkpointed human-review interrupt."""
+        ticket_id = initial_state.get("ticket_id")
+        if not ticket_id:
+            raise ValueError("A ticket_id is required to checkpoint workflow state.")
         state: TicketState = dict(initial_state)
         state.setdefault("audit_log", [])
         state.setdefault("retry_count", 0)
+        result = self.graph.invoke(state, _thread_config(ticket_id))
+        result["interrupted"] = bool(result.get("__interrupt__"))
+        return result
 
-        state = classify_node(state, classifier=self.classifier, llm=self.llm)
-        state = geo_enrich_node(
-            state,
-            sensitive_places=self.sensitive_places,
-            sensor_events=self.sensor_events,
-        )
-        state = dedupe_node(
-            state,
-            vector_store=self.vector_store,
-            embedder=self.embedder,
-            incidents_registry=self.incidents_registry,
-        )
-
-        # Conditional edge: duplicate complaints skip routing & only re-prioritize
-        if state.get("duplicate_of"):
-            inc_id = state["duplicate_of"]
-            rep_count = self.incidents_registry.get(inc_id, {}).get("report_count", 2)
-            state = prioritize_node(state, report_count=rep_count)
-            state["department"] = self.incidents_registry.get(inc_id, {}).get(
-                "department", state.get("category", "escalated")
-            )
-            state = human_review_node(state)
-            if state.get("interrupted"):
-                self.checkpointer.save(state["ticket_id"], state)
-                return state
-            return dispatch_node(state, broker=self.broker, dispatched_log=self.dispatched_log)
-
-        # Non-duplicate path: retrieve_policy -> route -> prioritize -> validate (max 2 retries)
-        for _ in range(3):
-            state = retrieve_policy_node(state, retriever=self.retriever)
-            state = route_node(state)
-            state = prioritize_node(state)
-            state = validate_node(state)
-            if state.get("validation_passed") or state.get("department") == "escalated":
-                break
-
-        inc_id = state.get("incident_id")
-        if inc_id and inc_id in self.incidents_registry:
-            self.incidents_registry[inc_id]["department"] = state.get("department")
-            self.incidents_registry[inc_id]["priority"] = state.get("priority")
-
-        state = human_review_node(state)
-        if state.get("interrupted"):
-            self.checkpointer.save(state["ticket_id"], state)
-            return state
-
-        return dispatch_node(state, broker=self.broker, dispatched_log=self.dispatched_log)
-
+    @traced("cityops.workflow.review_resume")
     def resume(
         self,
         ticket_id: str,
@@ -169,18 +228,69 @@ class CityOpsWorkflowGraph:
         department_override: str | None = None,
         priority_override: str | None = None,
     ) -> TicketState:
-        """Resume an interrupted ticket from checkpoint after operator decision."""
+        """Resume a pending LangGraph interrupt from its durable checkpoint."""
         state = self.checkpointer.load(ticket_id)
-        if state is None:
-            raise KeyError(f"No checkpoint found for ticket_id={ticket_id}")
+        if state is None or not state.get("interrupted"):
+            raise KeyError(f"No pending review checkpoint found for ticket_id={ticket_id}")
+        decision = {
+            "decision": human_decision,
+            "department_override": department_override,
+            "priority_override": priority_override,
+        }
+        return self.graph.invoke(
+            Command(resume=decision),
+            _thread_config(ticket_id),
+        )
 
-        state["human_decision"] = human_decision
-        if department_override:
-            state["department"] = department_override
-        if priority_override:
-            state["priority"] = priority_override
+    def clear_complaint_vectors(self) -> None:
+        self.vector_store.clear("complaints_embeddings")
+        self.incidents_registry.clear()
 
-        state = human_review_node(state)
-        result = dispatch_node(state, broker=self.broker, dispatched_log=self.dispatched_log)
-        self.checkpointer.delete(ticket_id)
-        return result
+    def _prioritize_duplicate(self, state: TicketState) -> dict[str, Any]:
+        incident_id = state["duplicate_of"]
+        report_count = self.incidents_registry.get(incident_id, {}).get("report_count", 2)
+        updated = prioritize_node(state, report_count=report_count)
+        updated["department"] = self.incidents_registry.get(incident_id, {}).get(
+            "department", state.get("category", "escalated")
+        )
+        return updated
+
+    def _prioritize_incident(self, state: TicketState) -> dict[str, Any]:
+        updated = prioritize_node(state)
+        incident_id = updated.get("incident_id")
+        if incident_id and incident_id in self.incidents_registry:
+            self.incidents_registry[incident_id]["department"] = updated.get("department")
+            self.incidents_registry[incident_id]["priority"] = updated.get("priority")
+        return updated
+
+    @staticmethod
+    def _human_review(state: TicketState) -> dict[str, Any]:
+        reviewed = human_review_node(state)
+        if not reviewed.get("interrupted"):
+            return reviewed
+        decision = interrupt(
+            {
+                "ticket_id": reviewed["ticket_id"],
+                "priority": reviewed.get("priority"),
+                "department": reviewed.get("department"),
+                "priority_reasons": reviewed.get("priority_reasons", []),
+            }
+        )
+        if not isinstance(decision, dict):
+            raise TypeError("Review resume payload must be an object.")
+        human_decision = decision.get("decision")
+        if human_decision not in {"approved", "edited", "rejected"}:
+            raise ValueError("Review decision must be approved, edited, or rejected.")
+        audit = list(reviewed.get("audit_log", []))
+        audit.append({"node": "human_review", "status": "decision_received", "decision": human_decision})
+        return {
+            **reviewed,
+            "human_decision": human_decision,
+            "department": decision.get("department_override") or reviewed.get("department"),
+            "priority": decision.get("priority_override") or reviewed.get("priority"),
+            "interrupted": False,
+            "audit_log": audit,
+        }
+
+    def _dispatch(self, state: TicketState) -> dict[str, Any]:
+        return dispatch_node(state, broker=self.broker)

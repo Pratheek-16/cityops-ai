@@ -7,7 +7,8 @@ from services.briefing.aggregator import detect_sensor_anomaly, gather_24h_sql_m
 from services.briefing.graph import fact_check_briefing, run_briefing_graph
 from services.common.database import get_engine, get_session_factory
 from services.common.models import Base
-from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+from services.normalizer.translator import Translator
+from tests.fakes import InMemoryTranslationCache, build_test_retriever, fixture_translate
 
 
 def test_sensor_anomaly_detector() -> None:
@@ -26,10 +27,18 @@ def test_briefing_fact_check_and_regeneration(tmp_path: Path) -> None:
     engine = get_engine(db_url)
     Base.metadata.create_all(engine)
     session_factory = get_session_factory(db_url)
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
+    retriever = build_test_retriever()
 
     with session_factory() as session:
-        seed_database(session, data_dir=tmp_path / "data")
+        seed_database(
+            session,
+            data_dir=tmp_path / "data",
+            translator=Translator(
+                cache=InMemoryTranslationCache(),
+                llm_translate_fn=fixture_translate,
+            ),
+            retriever=build_test_retriever(),
+        )
         session.commit()
 
         metrics = gather_24h_sql_metrics(session)

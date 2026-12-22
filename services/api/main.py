@@ -1,12 +1,19 @@
 """FastAPI application for CityOps AI with WebSocket live feed, RBAC, and OpenAPI docs."""
 
+import asyncio
+import hashlib
+import hmac
 import json
+import logging
 import re
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
+from apscheduler.schedulers.background import BackgroundScheduler
 from fastapi import (
     Depends,
     FastAPI,
@@ -14,6 +21,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     Response,
     UploadFile,
     WebSocket,
@@ -23,9 +31,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from data.generators.seed_all import seed_database
 from services.api.auth import (
     DEMO_USERS,
     LoginRequest,
@@ -35,9 +43,11 @@ from services.api.auth import (
     require_roles,
 )
 from services.briefing.graph import run_briefing_graph
-from services.common.database import get_engine, get_session_factory
+from services.common.config import get_settings
+from services.common.database import get_session_factory
+from services.common.embeddings import MultilingualEmbedder
+from services.common.events import EventPublisher
 from services.common.models import (
-    Base,
     Briefing,
     Incident,
     PolicyDocument,
@@ -45,8 +55,9 @@ from services.common.models import (
     SensorEvent,
     Ticket,
 )
+from services.common.redis_services import RedisLock, RedisRateLimiter
 from services.common.schemas import ComplaintCreate
-from services.common.vector_store import VectorStore
+from services.common.vector_store import QdrantVectorStore, VectorStore
 from services.ingestion.duplicate_check import (
     find_duplicate_ticket,
     log_duplicate_receipt,
@@ -57,19 +68,42 @@ from services.ingestion.file_import import (
     infer_mapping,
     parse_upload,
 )
+from services.ingestion.kafka_client import ComplaintIngestor, KafkaEventPublisher
 from services.normalizer.pipeline import NormalizerPipeline
+from services.workflow.checkpointing import create_postgres_checkpointer
 from services.workflow.graph import CityOpsWorkflowGraph
 from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
 
+logger = logging.getLogger(__name__)
 COMPLAINTS_COUNTER = Counter("cityops_complaints_total", "Total complaints ingested")
 REVIEWS_COUNTER = Counter("cityops_reviews_total", "Total human review decisions")
 
 
 class ConnectionManager:
-    """Manages active WebSocket clients for live dashboard updates."""
+    """Fan out WebSocket events across API replicas through Redis Pub/Sub."""
 
-    def __init__(self) -> None:
+    def __init__(self, redis_client: Any | None = None) -> None:
         self.active: list[WebSocket] = []
+        self.redis = redis_client
+        self._pubsub: Any | None = None
+        self._listener: asyncio.Task[None] | None = None
+        self.channel = "cityops:live-events"
+
+    async def start(self) -> None:
+        if self.redis is None:
+            return
+        await self.redis.ping()
+        self._pubsub = self.redis.pubsub()
+        await self._pubsub.subscribe(self.channel)
+        self._listener = asyncio.create_task(self._listen())
+
+    async def close(self) -> None:
+        if self._listener:
+            self._listener.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._listener
+        if self._pubsub:
+            await self._pubsub.aclose()
 
     async def connect(self, ws: WebSocket) -> None:
         await ws.accept()
@@ -80,10 +114,24 @@ class ConnectionManager:
             self.active.remove(ws)
 
     async def broadcast(self, message: dict[str, Any]) -> None:
+        if self.redis is not None:
+            await self.redis.publish(self.channel, json.dumps(message, ensure_ascii=False))
+            return
+        await self._broadcast_local(message)
+
+    async def _listen(self) -> None:
+        if self._pubsub is None:
+            raise RuntimeError("Redis Pub/Sub listener was not initialized.")
+        async for message in self._pubsub.listen():
+            if message.get("type") == "message":
+                await self._broadcast_local(json.loads(message["data"]))
+
+    async def _broadcast_local(self, message: dict[str, Any]) -> None:
         for ws in list(self.active):
             try:
                 await ws.send_json(message)
-            except Exception:
+            except (WebSocketDisconnect, RuntimeError, OSError):
+                logger.warning("Removing disconnected WebSocket client.")
                 self.disconnect(ws)
 
 
@@ -166,11 +214,23 @@ def _naive_utc(value: datetime) -> datetime:
     return value.astimezone(UTC).replace(tzinfo=None)
 
 
-def create_app(database_url: str | None = None) -> FastAPI:
-    """Create and configure the CityOps FastAPI application."""
-    from services.common.config import get_settings
-
-    db_url = database_url or get_settings().database_url
+def create_app(
+    database_url: str | None = None,
+    *,
+    vector_store: VectorStore | None = None,
+    embedder: MultilingualEmbedder | None = None,
+    broker: EventPublisher | None = None,
+    checkpointer: Any | None = None,
+    normalizer: NormalizerPipeline | None = None,
+    redis_async_client: Any | None = None,
+    rate_limiter: Any | None = None,
+    distributed_lock: Any | None = None,
+    test_mode: bool = False,
+    briefing_output_dir: Path = Path("data/briefings"),
+) -> FastAPI:
+    """Create the API with production adapters or explicitly injected test adapters."""
+    settings = get_settings()
+    db_url = database_url or settings.database_url
     app = FastAPI(
         title="CityOps AI API",
         version="0.1.0",
@@ -184,21 +244,45 @@ def create_app(database_url: str | None = None) -> FastAPI:
         allow_headers=["*"],
     )
 
-    engine = get_engine(db_url)
-    Base.metadata.create_all(engine)
     session_factory = get_session_factory(db_url)
 
-    # Seed if empty
-    with session_factory() as s:
-        if s.query(Ticket).count() == 0:
-            seed_database(s)
-            s.commit()
+    checkpointer_pool = None
+    if checkpointer is None:
+        checkpointer, checkpointer_pool = create_postgres_checkpointer(db_url)
+    if embedder is None:
+        embedder = MultilingualEmbedder()
+    if vector_store is None:
+        vector_store = QdrantVectorStore(vector_size=embedder.dim)
+    if broker is None:
+        broker = KafkaEventPublisher()
+    complaint_ingestor = ComplaintIngestor(publisher=broker)
+    if normalizer is None:
+        normalizer = NormalizerPipeline()
+    if redis_async_client is None:
+        from redis.asyncio import Redis
 
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
-    normalizer = NormalizerPipeline()
-    ws_manager = ConnectionManager()
+        redis_async_client = Redis.from_url(settings.redis_url, decode_responses=True)
+    if rate_limiter is None:
+        rate_limiter = RedisRateLimiter()
+    if distributed_lock is None:
+        distributed_lock = RedisLock()
+    ws_manager = ConnectionManager(redis_client=redis_async_client)
 
     with session_factory() as s:
+        policy_rows = s.query(PolicyDocument).all()
+        policies = [
+            {
+                "policy_id": p.policy_id,
+                "title": p.title,
+                "department": p.department,
+                "section": p.section,
+                "effective_date": p.effective_date,
+                "version": p.version,
+                "language": p.language,
+                "content": p.content,
+            }
+            for p in policy_rows
+        ]
         places = [
             {
                 "place_id": p.place_id,
@@ -223,11 +307,60 @@ def create_app(database_url: str | None = None) -> FastAPI:
             for ev in s.query(SensorEvent).all()
         ]
 
+    retriever = HybridPolicyRetriever(vector_store=vector_store, embedder=embedder)
+    retriever.index_policies(policies)
     workflow = CityOpsWorkflowGraph(
         retriever=retriever,
+        vector_store=vector_store,
+        embedder=embedder,
+        broker=broker,
+        checkpointer=checkpointer,
         sensitive_places=places,
         sensor_events=sensors,
     )
+    scheduler = BackgroundScheduler(timezone=ZoneInfo("Asia/Kolkata"))
+
+    def generate_scheduled_briefing() -> None:
+        with session_factory() as db:
+            run_briefing_graph(
+                db,
+                retriever=retriever,
+                output_dir=briefing_output_dir,
+            )
+
+    if not test_mode:
+        scheduler.add_job(
+            generate_scheduled_briefing,
+            "cron",
+            hour=6,
+            minute=0,
+            id="daily-cityops-briefing",
+            replace_existing=True,
+        )
+
+    async def on_startup() -> None:
+        await ws_manager.start()
+        if not test_mode:
+            scheduler.start()
+
+    async def on_shutdown() -> None:
+        if scheduler.running:
+            scheduler.shutdown(wait=False)
+        await ws_manager.close()
+        if redis_async_client is not None:
+            await redis_async_client.aclose()
+        close_publisher = getattr(broker, "close", None)
+        if close_publisher is not None:
+            close_publisher()
+        if checkpointer_pool is not None:
+            checkpointer_pool.close()
+
+    app.router.add_event_handler("startup", on_startup)
+    app.router.add_event_handler("shutdown", on_shutdown)
+    app.state.workflow = workflow
+    app.state.retriever = retriever
+    app.state.connection_manager = ws_manager
+    app.state.complaint_ingestor = complaint_ingestor
 
     def get_db():
         with session_factory() as db:
@@ -245,127 +378,157 @@ def create_app(database_url: str | None = None) -> FastAPI:
         normalized_payload = payload.model_copy(update={"source": channel})
         norm = normalizer.normalize(normalized_payload)
         norm = norm.model_copy(update={"reported_at": _naive_utc(norm.reported_at)})
-
-        duplicate = find_duplicate_ticket(
-            db,
-            external_id=norm.external_id,
-            source=channel,
-            text=norm.english_translation,
-            latitude=norm.latitude,
-            longitude=norm.longitude,
-            reported_at=norm.reported_at,
-        )
-        if duplicate is not None:
-            original, similarity, distance = duplicate
-            log_duplicate_receipt(
+        text_key = re.sub(r"\W+", " ", norm.english_translation.lower()).strip()
+        lock_digest = hashlib.sha256(
+            f"{round(norm.latitude, 3)}:{round(norm.longitude, 3)}:{text_key}".encode()
+        ).hexdigest()
+        with distributed_lock.hold(f"cityops:dedupe:{lock_digest}"):
+            duplicate = find_duplicate_ticket(
                 db,
-                original=original,
                 external_id=norm.external_id,
+                ingestion_id=norm.ingestion_id,
                 source=channel,
+                text=norm.english_translation,
+                latitude=norm.latitude,
+                longitude=norm.longitude,
                 reported_at=norm.reported_at,
-                similarity=similarity,
-                distance_m=distance,
             )
-            result = {
-                "type": "duplicate_ignored",
-                "status": "duplicate_ignored",
-                "ticket_id": original.ticket_id,
-                "incident_id": original.incident_id,
-                "channel": channel,
-                "original_channel": original.source,
-            }
-            if commit:
-                db.commit()
-            if broadcast:
-                await ws_manager.broadcast(result)
-            return result
+            if duplicate is not None:
+                original, similarity, distance = duplicate
+                log_duplicate_receipt(
+                    db,
+                    original=original,
+                    external_id=norm.external_id,
+                    source=channel,
+                    reported_at=norm.reported_at,
+                    similarity=similarity,
+                    distance_m=distance,
+                )
+                result = {
+                    "type": "duplicate_ignored",
+                    "status": "duplicate_ignored",
+                    "ticket_id": original.ticket_id,
+                    "incident_id": original.incident_id,
+                    "channel": channel,
+                    "original_channel": original.source,
+                }
+                if commit:
+                    db.commit()
+                if broadcast:
+                    await ws_manager.broadcast(result)
+                return result
 
-        state = workflow.run(
-            {
-                "ticket_id": str(norm.ticket_id),
-                "source": channel,
-                "original_text": norm.original_text,
-                "masked_text": norm.masked_text,
-                "detected_language": norm.detected_language.value,
-                "english_translation": norm.english_translation,
-                "latitude": norm.latitude,
-                "longitude": norm.longitude,
-                "ward_id": norm.ward_id,
-                "reported_at": norm.reported_at.isoformat(),
-            }
-        )
+            state = workflow.run(
+                {
+                    "ticket_id": str(norm.ticket_id),
+                    "source": channel,
+                    "original_text": norm.original_text,
+                    "masked_text": norm.masked_text,
+                    "detected_language": norm.detected_language.value,
+                    "english_translation": norm.english_translation,
+                    "latitude": norm.latitude,
+                    "longitude": norm.longitude,
+                    "ward_id": norm.ward_id,
+                    "reported_at": norm.reported_at.isoformat(),
+                }
+            )
 
-        inc_id = state.get("incident_id") or str(uuid.uuid4())
-        inc = db.get(Incident, inc_id)
-        if inc is None:
-            inc = Incident(
+            inc_id = state.get("incident_id") or str(uuid.uuid4())
+            inc = db.get(Incident, inc_id)
+            if inc is None:
+                inc = Incident(
+                    incident_id=inc_id,
+                    title=norm.english_translation[:180],
+                    category=state.get("category", "roads_transport"),
+                    department=state.get("department"),
+                    priority=state.get("priority", "P3"),
+                    status=state.get("status", "open"),
+                    report_count=1,
+                    ward_id=norm.ward_id,
+                    latitude=norm.latitude,
+                    longitude=norm.longitude,
+                    geom=f"POINT({norm.longitude} {norm.latitude})",
+                    priority_reasons=state.get("priority_reasons", []),
+                    cited_policy=state.get("cited_policy"),
+                    sla_due_at=datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=4),
+                )
+                db.add(inc)
+            else:
+                inc.report_count += 1
+                inc.priority = state.get("priority", inc.priority)
+                inc.priority_reasons = state.get("priority_reasons", inc.priority_reasons)
+
+            ticket = Ticket(
+                ticket_id=str(norm.ticket_id),
+                external_id=norm.external_id,
+                ingestion_id=norm.ingestion_id,
                 incident_id=inc_id,
-                title=norm.english_translation[:180],
-                category=state.get("category", "roads_transport"),
+                source=channel,
+                original_text=norm.original_text,
+                masked_text=norm.masked_text,
+                detected_language=norm.detected_language.value,
+                english_translation=norm.english_translation,
+                translation_is_machine=norm.translation_is_machine,
+                category=state.get("category"),
+                category_confidence=state.get("category_confidence"),
                 department=state.get("department"),
                 priority=state.get("priority", "P3"),
                 status=state.get("status", "open"),
-                report_count=1,
                 ward_id=norm.ward_id,
                 latitude=norm.latitude,
                 longitude=norm.longitude,
                 geom=f"POINT({norm.longitude} {norm.latitude})",
-                priority_reasons=state.get("priority_reasons", []),
-                cited_policy=state.get("cited_policy"),
-                sla_due_at=datetime.utcnow() + timedelta(hours=4),
+                is_synthetic=norm.is_synthetic,
+                needs_human=bool(state.get("interrupted", False)),
+                audit_log=state.get("audit_log", []),
+                reported_at=norm.reported_at,
             )
-            db.add(inc)
-        else:
-            inc.report_count += 1
-            inc.priority = state.get("priority", inc.priority)
-            inc.priority_reasons = state.get("priority_reasons", inc.priority_reasons)
+            db.add(ticket)
+            db.flush()
 
-        ticket = Ticket(
-            ticket_id=str(norm.ticket_id),
-            external_id=norm.external_id,
-            incident_id=inc_id,
-            source=channel,
-            original_text=norm.original_text,
-            masked_text=norm.masked_text,
-            detected_language=norm.detected_language.value,
-            english_translation=norm.english_translation,
-            translation_is_machine=norm.translation_is_machine,
-            category=state.get("category"),
-            category_confidence=state.get("category_confidence"),
-            department=state.get("department"),
-            priority=state.get("priority", "P3"),
-            status=state.get("status", "open"),
-            ward_id=norm.ward_id,
-            latitude=norm.latitude,
-            longitude=norm.longitude,
-            geom=f"POINT({norm.longitude} {norm.latitude})",
-            is_synthetic=norm.is_synthetic,
-            needs_human=bool(state.get("interrupted", False)),
-            audit_log=state.get("audit_log", []),
-            reported_at=norm.reported_at,
-        )
-        db.add(ticket)
-        db.flush()
-
-        event = {
-            "type": "complaint_processed",
-            "status": state.get("status", "open"),
-            "ticket_id": ticket.ticket_id,
-            "incident_id": inc_id,
-            "priority": ticket.priority,
-            "department": ticket.department,
-            "channel": channel,
-            "interrupted": bool(state.get("interrupted", False)),
-        }
-        if commit:
-            db.commit()
-        if broadcast:
-            await ws_manager.broadcast(event)
-        return event
+            event = {
+                "type": "complaint_processed",
+                "status": state.get("status", "open"),
+                "ticket_id": ticket.ticket_id,
+                "incident_id": inc_id,
+                "priority": ticket.priority,
+                "department": ticket.department,
+                "channel": channel,
+                "interrupted": bool(state.get("interrupted", False)),
+            }
+            if commit:
+                db.commit()
+            if broadcast:
+                await ws_manager.broadcast(event)
+            return event
 
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/ready")
+    async def readiness() -> dict[str, str]:
+        try:
+            with session_factory() as db:
+                db.execute(text("SELECT 1"))
+            await redis_async_client.ping()
+            if hasattr(vector_store, "client"):
+                vector_store.client.get_collections()
+            producer = getattr(broker, "producer", None)
+            if producer is not None:
+                producer.list_topics(timeout=2.0)
+        except Exception as exc:
+            logger.warning("Readiness check failed (%s).", type(exc).__name__)
+            raise HTTPException(
+                status_code=503, detail="A required service dependency is unavailable."
+            ) from exc
+        return {
+            "status": "ready",
+            "database": "ok",
+            "redis": "ok",
+            "qdrant": "ok" if hasattr(vector_store, "client") else "injected",
+            "kafka": "ok" if getattr(broker, "producer", None) is not None else "injected",
+        }
 
     @app.get("/metrics")
     def metrics() -> Response:
@@ -383,10 +546,37 @@ def create_app(database_url: str | None = None) -> FastAPI:
     def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         return {"email": user["sub"], "role": user["role"]}
 
-    @app.post("/complaints")
+    @app.post("/complaints", status_code=202)
     async def submit_complaint(
-        payload: ComplaintCreate, db: Session = Depends(get_db)
+        payload: ComplaintCreate,
+        request: Request,
     ) -> dict[str, Any]:
+        client_host = request.client.host if request.client else "unknown"
+        if not rate_limiter.allow(
+            client_host,
+            limit=settings.rate_limit_per_minute,
+            window_seconds=60,
+        ):
+            raise HTTPException(status_code=429, detail="Complaint submission rate limit exceeded.")
+        result = complaint_ingestor.ingest(payload.model_dump(mode="json"))
+        if result["status"] != "published":
+            raise HTTPException(status_code=422, detail=result.get("error", "Invalid complaint."))
+        return {
+            "status": "queued",
+            "topic": result["topic"],
+            "external_id": result.get("external_id"),
+        }
+
+    @app.post("/internal/complaints/process", include_in_schema=False)
+    async def process_queued_complaint(
+        payload: ComplaintCreate,
+        request: Request,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        expected = settings.internal_worker_token
+        received = request.headers.get("X-CityOps-Worker-Token", "")
+        if not expected or not hmac.compare_digest(received, expected):
+            raise HTTPException(status_code=401, detail="Invalid worker credentials.")
         return await process_complaint(payload, db)
 
     @app.post("/imports/complaints/preview")
@@ -496,11 +686,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
             db.query(Ticket).delete(synchronize_session=False)
             db.query(Incident).delete(synchronize_session=False)
             db.flush()
-            workflow.vector_store = VectorStore()
-            workflow.incidents_registry.clear()
-            workflow.checkpointer.clear()
-            workflow.dispatched_log.clear()
-            workflow.broker.topics.clear()
+            workflow.clear_complaint_vectors()
+            workflow.checkpointer.clear_pending()
 
             results = []
             duplicate_count = 0
@@ -512,11 +699,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
             db.commit()
         except Exception:
             db.rollback()
-            workflow.vector_store = VectorStore()
-            workflow.incidents_registry.clear()
-            workflow.checkpointer.clear()
-            workflow.dispatched_log.clear()
-            workflow.broker.topics.clear()
+            workflow.clear_complaint_vectors()
+            workflow.checkpointer.clear_pending()
             raise
 
         for result in results:
@@ -716,24 +900,8 @@ def create_app(database_url: str | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         REVIEWS_COUNTER.inc()
         t = db.get(Ticket, ticket_id)
-        if workflow.checkpointer.load(ticket_id) is None:
-            if t is None:
-                raise HTTPException(status_code=404, detail="Review ticket not found")
-            workflow.checkpointer.save(
-                ticket_id,
-                {
-                    "ticket_id": t.ticket_id,
-                    "incident_id": t.incident_id or "",
-                    "original_text": t.original_text,
-                    "english_translation": t.english_translation,
-                    "detected_language": t.detected_language,
-                    "department": t.department or "escalated",
-                    "priority": t.priority,
-                    "needs_human": True,
-                    "interrupted": True,
-                    "audit_log": list(t.audit_log or []),
-                },
-            )
+        if t is None or workflow.checkpointer.load(ticket_id) is None:
+            raise HTTPException(status_code=404, detail="Review checkpoint not found")
         resumed = workflow.resume(
             ticket_id,
             human_decision=req.decision,
@@ -839,7 +1007,11 @@ def create_app(database_url: str | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(require_roles("Admin", "Operator")),
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
-        return run_briefing_graph(db, retriever=retriever)
+        return run_briefing_graph(
+            db,
+            retriever=retriever,
+            output_dir=briefing_output_dir,
+        )
 
     @app.get("/briefings/{briefing_date}/download")
     def download_briefing(
@@ -920,6 +1092,3 @@ def create_app(database_url: str | None = None) -> FastAPI:
             ws_manager.disconnect(ws)
 
     return app
-
-
-app = create_app()

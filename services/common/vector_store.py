@@ -1,39 +1,86 @@
-"""Vector store wrapper for Qdrant with in-memory cosine search fallback."""
+"""Qdrant-backed vector storage for policy and complaint embeddings."""
 
-from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar, Protocol
+from uuid import NAMESPACE_URL, UUID, uuid5
 
-from services.common.embeddings import cosine_similarity
-
-
-@dataclass
-class VectorPoint:
-    point_id: str
-    vector: list[float]
-    payload: dict[str, Any]
+from services.common.config import get_settings
 
 
-class VectorStore:
-    """Manages complaint and policy embeddings in Qdrant or local memory."""
+class VectorStore(Protocol):
+    """Vector-store operations required by workflow and retrieval components."""
 
-    def __init__(self, qdrant_client: Any | None = None) -> None:
-        self.qdrant_client = qdrant_client
-        self._collections: dict[str, dict[str, VectorPoint]] = {}
+    def upsert(
+        self, collection: str, point_id: str, vector: list[float], payload: dict[str, Any]
+    ) -> None: ...
+
+    def search(
+        self,
+        collection: str,
+        query_vector: list[float],
+        limit: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]: ...
+
+    def delete_except(self, collection: str, point_ids: set[str]) -> None: ...
+
+    def clear(self, collection: str) -> None: ...
+
+
+class QdrantVectorStore:
+    """Create indexed collections and execute filtered vector operations in Qdrant."""
+
+    _PAYLOAD_INDEXES: ClassVar[dict[str, str]] = {
+        "category": "keyword",
+        "department": "keyword",
+        "language": "keyword",
+        "ticket_id": "keyword",
+        "incident_id": "keyword",
+        "reported_at": "keyword",
+        "effective_date": "keyword",
+        "effective_date_order": "integer",
+        "latitude": "float",
+        "longitude": "float",
+    }
+
+    def __init__(
+        self,
+        vector_size: int,
+        *,
+        url: str | None = None,
+        api_key: str | None = None,
+        client: Any | None = None,
+    ) -> None:
+        if vector_size <= 0:
+            raise ValueError("Qdrant vector size must be positive.")
+        self.vector_size = vector_size
+        if client is None:
+            from qdrant_client import QdrantClient
+
+            settings = get_settings()
+            client = QdrantClient(
+                url=url or settings.qdrant_url,
+                api_key=api_key or settings.qdrant_api_key or None,
+                prefer_grpc=False,
+            )
+        self.client = client
+        self._initialized: set[str] = set()
 
     def upsert(
         self, collection: str, point_id: str, vector: list[float], payload: dict[str, Any]
     ) -> None:
-        if self.qdrant_client is not None:
-            from qdrant_client.models import PointStruct  # type: ignore
+        from qdrant_client.models import PointStruct
 
-            self.qdrant_client.upsert(
-                collection_name=collection,
-                points=[PointStruct(id=point_id, vector=vector, payload=payload)],
-            )
-            return
-
-        self._collections.setdefault(collection, {})[point_id] = VectorPoint(
-            point_id=point_id, vector=vector, payload=payload
+        self._ensure_collection(collection, len(vector))
+        self.client.upsert(
+            collection_name=collection,
+            points=[
+                PointStruct(
+                    id=self._qdrant_id(point_id),
+                    vector=vector,
+                    payload={**payload, "_point_id": point_id},
+                )
+            ],
+            wait=True,
         )
 
     def search(
@@ -41,24 +88,108 @@ class VectorStore:
         collection: str,
         query_vector: list[float],
         limit: int = 10,
-        filter_fn=None,
+        filters: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        if self.qdrant_client is not None:
-            hits = self.qdrant_client.search(
-                collection_name=collection, query_vector=query_vector, limit=limit
+        from qdrant_client.models import FieldCondition, Filter, MatchValue, Range
+
+        self._ensure_collection(collection, len(query_vector))
+        query_filter = None
+        if filters:
+            must = []
+            for key, value in filters.items():
+                if isinstance(value, dict):
+                    must.append(
+                        FieldCondition(
+                            key=key,
+                            range=Range(gte=value.get("gte"), lte=value.get("lte")),
+                        )
+                    )
+                else:
+                    must.append(FieldCondition(key=key, match=MatchValue(value=value)))
+            query_filter = Filter(must=must)
+        hits = self.client.search(
+            collection_name=collection,
+            query_vector=query_vector,
+            query_filter=query_filter,
+            limit=limit,
+            with_payload=True,
+        )
+        return [
+            {
+                "id": (hit.payload or {}).get("_point_id", str(hit.id)),
+                "score": float(hit.score),
+                "payload": {
+                    key: value
+                    for key, value in (hit.payload or {}).items()
+                    if key != "_point_id"
+                },
+            }
+            for hit in hits
+        ]
+
+    def delete_except(self, collection: str, point_ids: set[str]) -> None:
+        from qdrant_client.models import PointIdsList
+
+        if not self.client.collection_exists(collection):
+            return
+        stale_ids: list[int | UUID] = []
+        offset: Any | None = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=collection,
+                limit=256,
+                offset=offset,
+                with_payload=["_point_id"],
+                with_vectors=False,
             )
-            return [
-                {"id": str(h.id), "score": float(h.score), "payload": h.payload or {}}
-                for h in hits
-            ]
+            stale_ids.extend(
+                point.id
+                for point in points
+                if (point.payload or {}).get("_point_id", str(point.id)) not in point_ids
+            )
+            if offset is None:
+                break
+        if stale_ids:
+            self.client.delete(
+                collection_name=collection,
+                points_selector=PointIdsList(points=stale_ids),
+                wait=True,
+            )
 
-        points = self._collections.get(collection, {}).values()
-        scored: list[dict[str, Any]] = []
-        for pt in points:
-            if filter_fn and not filter_fn(pt.payload):
-                continue
-            sim = cosine_similarity(query_vector, pt.vector)
-            scored.append({"id": pt.point_id, "score": sim, "payload": pt.payload})
+    def clear(self, collection: str) -> None:
+        if self.client.collection_exists(collection):
+            self.client.delete_collection(collection_name=collection)
+        self._initialized.discard(collection)
 
-        scored.sort(key=lambda x: x["score"], reverse=True)
-        return scored[:limit]
+    def _ensure_collection(self, collection: str, vector_size: int) -> None:
+        from qdrant_client.models import Distance, VectorParams
+
+        if vector_size != self.vector_size:
+            raise ValueError(
+                f"Embedding dimension {vector_size} does not match configured "
+                f"Qdrant dimension {self.vector_size}."
+            )
+        if collection in self._initialized:
+            return
+        if not self.client.collection_exists(collection):
+            self.client.create_collection(
+                collection_name=collection,
+                vectors_config=VectorParams(size=vector_size, distance=Distance.COSINE),
+            )
+        from qdrant_client.models import PayloadSchemaType
+
+        for field, schema_name in self._PAYLOAD_INDEXES.items():
+            self.client.create_payload_index(
+                collection_name=collection,
+                field_name=field,
+                field_schema=getattr(PayloadSchemaType, schema_name.upper()),
+                wait=True,
+            )
+        self._initialized.add(collection)
+
+    @staticmethod
+    def _qdrant_id(point_id: str) -> int | UUID:
+        try:
+            return UUID(point_id)
+        except ValueError:
+            return uuid5(NAMESPACE_URL, f"cityops:{point_id}")

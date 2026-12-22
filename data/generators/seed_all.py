@@ -11,9 +11,8 @@ from data.generators.generate_complaints import generate_complaints
 from data.generators.generate_geo import generate_sensitive_places, generate_wards
 from data.generators.generate_policies import generate_policies
 from data.generators.generate_sensors import generate_sensor_readings
-from services.common.database import get_engine, session_scope
+from services.common.database import session_scope
 from services.common.models import (
-    Base,
     Incident,
     PolicyDocument,
     SensitivePlace,
@@ -31,7 +30,14 @@ def _polygon_to_wkt(coords: list[list[list[float]]]) -> str:
     return f"POLYGON(({ring}))"
 
 
-def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, int]:
+def seed_database(
+    session: Session,
+    data_dir: Path = Path("data"),
+    *,
+    translator: Translator | None = None,
+    retriever: HybridPolicyRetriever | None = None,
+    include_complaints: bool = True,
+) -> dict[str, int]:
     """Generate sample artifacts on disk and insert records idempotently."""
     geo_dir = data_dir / "geo"
     pol_dir = data_dir / "policies"
@@ -39,12 +45,12 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
     wards_geojson = generate_wards(geo_dir)
     places = generate_sensitive_places(geo_dir)
     pol_data = generate_policies(pol_dir)
-    complaints = generate_complaints(
-        count=120, output_path=data_dir / "sample_complaints.json"
+    complaints = (
+        generate_complaints(count=120, output_path=data_dir / "sample_complaints.json")
+        if include_complaints
+        else []
     )
-    sensors = generate_sensor_readings(
-        count=60, output_path=data_dir / "sample_sensors.json"
-    )
+    sensors = generate_sensor_readings(count=60, output_path=data_dir / "sample_sensors.json")
 
     counts = {
         "wards": 0,
@@ -123,8 +129,8 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
             existing_policy.language = pol["language"]
             existing_policy.content = pol["content"]
 
-    translator = Translator()
-    retriever = HybridPolicyRetriever()
+    translator = translator or Translator()
+    retriever = retriever or HybridPolicyRetriever()
     retriever.index_policies(pol_data["policies"])
     now = datetime.utcnow()
 
@@ -135,7 +141,11 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
         inc_id = str(uuid.uuid5(uuid.NAMESPACE_DNS, f"cityops.incident.{cluster_key}"))
         existing_inc = session.get(Incident, inc_id)
         if existing_inc is not None:
-            lang_enum = LanguageCode(c["language"]) if c["language"] in ("en", "te", "hi", "mixed") else LanguageCode.EN
+            lang_enum = (
+                LanguageCode(c["language"])
+                if c["language"] in ("en", "te", "hi", "mixed")
+                else LanguageCode.EN
+            )
             en_text, _ = translator.translate(c["text"], lang_enum)
             existing_inc.title = en_text[:180]
             existing_inc.category = c["expected_category"]
@@ -144,10 +154,16 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
             existing_inc.latitude = c["latitude"]
             existing_inc.longitude = c["longitude"]
             existing_inc.geom = f"POINT({c['longitude']} {c['latitude']})"
+            existing_inc.created_at = datetime.fromisoformat(c["reported_at"])
+            existing_inc.updated_at = now
             cluster_to_incident[cluster_key] = existing_inc
             continue
 
-        lang_enum = LanguageCode(c["language"]) if c["language"] in ("en", "te", "hi", "mixed") else LanguageCode.EN
+        lang_enum = (
+            LanguageCode(c["language"])
+            if c["language"] in ("en", "te", "hi", "mixed")
+            else LanguageCode.EN
+        )
         en_text, _ = translator.translate(c["text"], lang_enum)
         if cluster_key in cluster_to_incident:
             cluster_to_incident[cluster_key].report_count += 1
@@ -166,7 +182,9 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
         status = "in_review" if needs_review else "dispatched"
         reasons = [
             f"Category base severity ({c['expected_category']})",
-            f"Policy rule: {cited['policy_id']} ({cited['section']})" if cited else "Default routing rule",
+            f"Policy rule: {cited['policy_id']} ({cited['section']})"
+            if cited
+            else "Default routing rule",
         ]
         if prio == "P1":
             reasons.append("High-severity emergency flagged for operator review")
@@ -200,13 +218,13 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
     for c in complaints:
         cluster_key = c.get("cluster_id") or c["external_id"]
         inc = cluster_to_incident.get(cluster_key)
-        lang_enum = LanguageCode(c["language"]) if c["language"] in ("en", "te", "hi", "mixed") else LanguageCode.EN
-        en_text, is_machine = translator.translate(c["text"], lang_enum)
-        exists = (
-            session.query(Ticket)
-            .filter(Ticket.external_id == c["external_id"])
-            .first()
+        lang_enum = (
+            LanguageCode(c["language"])
+            if c["language"] in ("en", "te", "hi", "mixed")
+            else LanguageCode.EN
         )
+        en_text, is_machine = translator.translate(c["text"], lang_enum)
+        exists = session.query(Ticket).filter(Ticket.external_id == c["external_id"]).first()
         if not exists:
             session.add(
                 Ticket(
@@ -230,7 +248,11 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
                     is_synthetic=c["is_synthetic"],
                     needs_human=(inc.status == "in_review") if inc else False,
                     audit_log=[
-                        {"node": "seed", "action": "initialized", "incident_id": inc.incident_id if inc else None}
+                        {
+                            "node": "seed",
+                            "action": "initialized",
+                            "incident_id": inc.incident_id if inc else None,
+                        }
                     ],
                     reported_at=datetime.fromisoformat(c["reported_at"]),
                 )
@@ -303,11 +325,11 @@ def seed_database(session: Session, data_dir: Path = Path("data")) -> dict[str, 
     return counts
 
 
-def main(database_url: str | None = None) -> dict[str, int]:
-    engine = get_engine(database_url)
-    Base.metadata.create_all(engine)
+def main(
+    database_url: str | None = None, *, include_complaints: bool = True
+) -> dict[str, int]:
     with session_scope(database_url) as session:
-        return seed_database(session)
+        return seed_database(session, include_complaints=include_complaints)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,7 @@ class NormalizerPipeline:
         )
         return ComplaintNormalized(
             external_id=complaint.external_id,
+            ingestion_id=complaint.ingestion_id,
             source=complaint.source,
             original_text=complaint.text,
             masked_text=masked,

@@ -35,6 +35,7 @@ class ComplaintCreate(BaseModel):
     """Inbound citizen complaint payload."""
 
     external_id: str | None = Field(default=None, max_length=64)
+    ingestion_id: str | None = Field(default=None, max_length=64, exclude=True)
     source: str = Field(
         default="web",
         max_length=32,
@@ -56,6 +57,7 @@ class ComplaintNormalized(BaseModel):
 
     ticket_id: UUID = Field(default_factory=uuid4)
     external_id: str | None = None
+    ingestion_id: str | None = None
     source: str = "web"
     original_text: str
     masked_text: str

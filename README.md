@@ -1,50 +1,84 @@
-# CityOps AI — Smart-City Operations Assistant
+# CityOps AI
 
-Multilingual citizen complaint triage, cross-language deduplication, policy-grounded RAG routing, human-in-the-loop (HITL) approval, SQL-fact-checked daily briefings, and a live geospatial dashboard.
+CityOps AI is a multilingual municipal-complaint triage and operations dashboard. It accepts
+complaints from configured channels, normalizes and deduplicates them, retrieves relevant municipal
+policy, recommends a department and priority, and pauses high-priority cases for operator review.
 
-## Architecture
+## Run the application
 
-```mermaid
-flowchart LR
-    Sources["Citizen / 311 / Sensors"] --> Kafka["Redpanda (complaints.raw, sensors.*, dlq)"]
-    Kafka --> Norm["Normalizer (PII Mask, Lang Detect, Translate, Ward Geocode)"]
-    Norm --> DB["PostgreSQL + PostGIS & Qdrant & Redis"]
-    Norm --> Graph["LangGraph 9-Node Workflow (Classify -> Geo -> Dedupe -> RAG -> Route -> Prioritize -> Validate -> HITL -> Dispatch)"]
-    Graph --> Events["tickets.events & Webhooks"]
-    Graph --> API["FastAPI + WebSocket + JWT RBAC"]
-    API --> UI["React + Leaflet + Recharts Dashboard"]
-    DB --> Briefing["Daily Briefing Graph (SQL Fact-Check -> HTML/PDF)"]
+Requirements: Docker Desktop with Compose, and enough disk/RAM for PostgreSQL/PostGIS, Redpanda,
+Qdrant, Redis, Langfuse, and the BGE-M3 embedding model.
+
+1. Copy `.env.example` to `.env` (`Copy-Item .env.example .env` in PowerShell).
+2. Replace the password, worker token, JWT secret, Langfuse database password, salt, and
+   `NEXTAUTH_SECRET` placeholders with unique random values. Add an LLM provider key if you need
+   live classification and translation. Create a Langfuse project in the local UI and then add its
+   public/secret keys to `.env` to enable trace delivery.
+3. Start the stack from the repository root:
+
+   ```powershell
+   docker compose -f infra/docker-compose.yml up --build
+   ```
+
+   Compose runs the Alembic migration and reference-data seed jobs before starting the API. The
+   seed job loads the Visakhapatnam reference geography, policies, and sensor readings. It does not
+   load complaint records; upload a dataset or submit complaints to populate the ticket dashboard.
+4. Open the dashboard at <http://localhost:8080>. API docs are at
+   <http://localhost:8000/docs>, and the local Langfuse UI is at <http://localhost:3001>.
+5. Stop the services with `docker compose -f infra/docker-compose.yml down`. This keeps named data
+   volumes. Do not add `-v` unless you intend to delete the stored database and vector data.
+
+The worker requires a working LLM provider to translate non-English complaints. If translation is
+unavailable, the worker retries and sends the record to the complaints dead-letter topic rather than
+inventing a translation. LLM keys are optional for startup; without them, English complaints may
+use the explicit keyword-rule classifier fallback.
+
+## Complaint processing
+
+`POST /complaints` validates a complaint and queues it to Redpanda, returning `202 Accepted`. The
+worker calls the authenticated internal API, which masks personal information, detects language,
+translates when required, geocodes the complaint, and checks for retry idempotency and cross-channel
+duplicates. The LangGraph workflow classifies, enriches with nearby data, searches Qdrant policy
+evidence, recommends a responsible department, scores priority, validates its result, and either
+dispatches an event or checkpoints for human review.
+
+Approving a review resumes the saved workflow and publishes a `tickets.events` event that includes
+the department. The project does not yet connect to separate city-department work-order systems;
+the event is the integration boundary, not proof that an external department received the work.
+Phone, WhatsApp, and review-site channels are represented by the complaint `source` field, but live
+provider integrations are not configured.
+
+Repeated delivery of the same queued record is idempotent. High-confidence cross-channel matches
+are ignored and noted in the existing ticket's audit log when translated text similarity is at least
+90%, locations are within 500 metres, and report times are within 48 hours.
+
+## Complaint file imports
+
+Administrators can preview and replace complaint data from CSV, XLSX/XLSM, or selectable-text PDF
+tables. Scanned/image PDFs are not supported. Required fields are complaint text, latitude, and
+longitude; channel, external ID, timestamp, and language can be mapped when present. Imports replace
+tickets and incidents only; reference geography, policies, and sensor data are retained. Uploads
+are limited to 15 MB and 5,000 rows.
+
+## Development checks
+
+```powershell
+python -m pip install -e ".[dev]"
+python -m pytest -q
+python -m ruff check .
 ```
 
-## Quick Start (8 Steps)
+Tests inject in-memory brokers, vector stores, caches, locks, and checkpoint savers. They do not
+replace a real Compose/Postgres/Qdrant/Kafka integration test.
 
-1. Copy `.env.example` to `.env` and set `ANTHROPIC_API_KEY` (or `OPENAI_API_KEY` / `LLM_PROVIDER=ollama`).
-2. Start infrastructure (Redpanda, Postgres+PostGIS, Qdrant, Redis, Langfuse): `make up`
-3. Run database migrations: `make migrate`
-4. Seed wards, sensitive places, policies, complaints, and sensors: `make seed`
-5. Start the FastAPI backend: `uvicorn services.api.main:app --reload --port 8000`
-6. Start the React dashboard: `cd frontend && npm install && npm run dev`
-7. Open `http://localhost:5173` (API docs at `http://localhost:8000/docs`).
-8. Run the test suite anytime: `make test`
+## Current limitations
 
-## Importing Complaint Data
-
-Sign in as an Admin and open **Import Data** to preview and replace the complaint/incident dataset
-from CSV, XLSX/XLSM, or a selectable-text PDF table (scanned PDFs are not supported). Required
-columns are complaint text, latitude, and longitude; other columns such as `channel`, `external_id`,
-`reported_at`, and `language` are auto-detected when present and can be mapped before import.
-Imports replace tickets and incidents only; wards, policies, sensitive places, and sensor data are
-preserved. The upload is limited to 15 MB and 5,000 rows.
-
-The complaint API also accepts a `source` channel: `web`, `online_review`, `phone`, `whatsapp`,
-`offline_register`, or `other`. High-confidence repeats across channels are suppressed when the
-translated text similarity is at least 90%, the reported locations are within 500 m, and timestamps
-are within 48 hours. The repeat is recorded in the original ticket's audit log without creating a
-second ticket or increasing its incident report count. Live WhatsApp/phone/review-provider
-connectors are not configured; those systems can post to `POST /complaints` with the appropriate
-`source` value.
-
-## Documentation & Evaluation
-- Design assumptions: [ASSUMPTIONS.md](docs/ASSUMPTIONS.md)
-- Live demo walkthrough: [DEMO.md](docs/DEMO.md)
-- Full evaluation report: [FULL_EVALUATION_REPORT.md](evaluation/results/FULL_EVALUATION_REPORT.md)
+- The included complaint corpus is synthetic and must not be presented as real city data.
+- The project has no independently human-labelled dataset, so it does not claim a calibrated
+  production classifier or verified per-language accuracy. Priority remains rule-based; the
+  experimental priority model is not used for production decisions.
+- Department assignment is advisory and event-based until separate department systems are
+  integrated.
+- Dataset replacement is an administrative import, not a live channel connector.
+- See [the audit tracker](docs/AUDIT.md) and [the assumptions](docs/ASSUMPTIONS.md) for verified
+  behavior and remaining work.

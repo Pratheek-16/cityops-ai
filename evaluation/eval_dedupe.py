@@ -5,9 +5,8 @@ from pathlib import Path
 from typing import Any
 
 from data.generators.generate_complaints import TEMPLATES
-from services.common.embeddings import MultilingualEmbedder
-from services.common.vector_store import VectorStore
 from services.workflow.nodes.dedupe import dedupe_node
+from tests.fakes import HashTestEmbedder, InMemoryVectorStore
 
 
 def _pairwise_prf(
@@ -61,8 +60,8 @@ def evaluate_dedupe(output_dir: Path = Path("evaluation/results")) -> dict[str, 
                 }
             )
 
-    vs = VectorStore()
-    embedder = MultilingualEmbedder()
+    vs = InMemoryVectorStore()
+    embedder = HashTestEmbedder()
     registry: dict[str, dict[str, Any]] = {}
     pred_clusters: list[str] = []
 

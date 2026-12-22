@@ -1,18 +1,25 @@
 """System throughput (10x replay), translation spot-check (50), and fairness evaluation."""
 
 import json
-from pathlib import Path
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+from langgraph.checkpoint.memory import InMemorySaver
 
-from data.generators.generate_complaints import TEMPLATES, generate_complaints
+from data.generators.generate_complaints import generate_complaints
 from models.classifier import MultilingualClassifier
 from services.common.schemas import ComplaintCreate, LanguageCode
 from services.normalizer.pipeline import NormalizerPipeline
+from services.normalizer.translator import Translator
 from services.workflow.graph import CityOpsWorkflowGraph
-from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+from tests.fakes import (
+    InMemoryBroker,
+    InMemoryTranslationCache,
+    build_test_retriever,
+    fixture_translate,
+)
 
 
 def evaluate_system_and_fairness(
@@ -23,11 +30,21 @@ def evaluate_system_and_fairness(
     base_complaints = generate_complaints(count=120, seed=42)
     replay_batch = base_complaints * 10
 
-    normalizer = NormalizerPipeline()
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
+    normalizer = NormalizerPipeline(
+        translator=Translator(
+            cache=InMemoryTranslationCache(),
+            llm_translate_fn=fixture_translate,
+        )
+    )
+    retriever = build_test_retriever()
     clf = MultilingualClassifier()
     clf.fit([c["text"] for c in base_complaints], [c["expected_category"] for c in base_complaints])
-    graph = CityOpsWorkflowGraph(retriever=retriever, classifier=clf)
+    graph = CityOpsWorkflowGraph(
+        retriever=retriever,
+        classifier=clf,
+        broker=InMemoryBroker(),
+        checkpointer=InMemorySaver(),
+    )
 
     latencies_ms: list[float] = []
     lang_p1_rates: dict[str, list[int]] = {"en": [], "te": [], "hi": [], "mixed": []}

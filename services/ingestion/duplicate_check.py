@@ -23,6 +23,7 @@ def find_duplicate_ticket(
     session: Session,
     *,
     external_id: str | None,
+    ingestion_id: str | None = None,
     source: str,
     text: str,
     latitude: float,
@@ -30,6 +31,19 @@ def find_duplicate_ticket(
     reported_at: datetime,
 ) -> tuple[Ticket, float, float] | None:
     """Find a same-ID or very similar nearby report from a different channel."""
+    if ingestion_id:
+        same_ingestion = (
+            session.query(Ticket)
+            .filter(Ticket.ingestion_id == ingestion_id)
+            .first()
+        )
+        if same_ingestion is not None:
+            return (
+                same_ingestion,
+                1.0,
+                haversine_meters(latitude, longitude, same_ingestion.latitude, same_ingestion.longitude),
+            )
+
     if external_id:
         same_id = (
             session.query(Ticket)

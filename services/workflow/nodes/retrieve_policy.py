@@ -5,9 +5,10 @@ import math
 from pathlib import Path
 import re
 from typing import Any
+from datetime import date
 
 from services.common.embeddings import MultilingualEmbedder
-from services.common.vector_store import VectorStore
+from services.common.vector_store import QdrantVectorStore, VectorStore
 
 COLLECTION_POLICIES = "policy_chunks"
 
@@ -24,8 +25,8 @@ class HybridPolicyRetriever:
         vector_store: VectorStore | None = None,
         embedder: MultilingualEmbedder | None = None,
     ) -> None:
-        self.vector_store = vector_store or VectorStore()
         self.embedder = embedder or MultilingualEmbedder()
+        self.vector_store = vector_store or QdrantVectorStore(vector_size=self.embedder.dim)
         self.docs: list[dict[str, Any]] = []
         self._doc_tokens: list[list[str]] = []
         self._df: dict[str, int] = {}
@@ -45,20 +46,33 @@ class HybridPolicyRetriever:
                 self._df[tok] = self._df.get(tok, 0) + 1
 
             vec = self.embedder.embed(full_text)
+            payload = {
+                **pol,
+                "effective_date_order": date.fromisoformat(pol["effective_date"]).toordinal(),
+            }
             self.vector_store.upsert(
                 COLLECTION_POLICIES,
                 point_id=pol["policy_id"],
                 vector=vec,
-                payload=pol,
+                payload=payload,
             )
 
+        self.vector_store.delete_except(
+            COLLECTION_POLICIES, {pol["policy_id"] for pol in self.docs}
+        )
         total_len = sum(len(t) for t in self._doc_tokens)
         self._avgdl = total_len / max(1, len(self._doc_tokens))
         return len(self.docs)
 
     @classmethod
-    def from_json(cls, path: Path = Path("data/policies/policies.json")) -> "HybridPolicyRetriever":
-        retriever = cls()
+    def from_json(
+        cls,
+        path: Path = Path("data/policies/policies.json"),
+        *,
+        vector_store: VectorStore | None = None,
+        embedder: MultilingualEmbedder | None = None,
+    ) -> "HybridPolicyRetriever":
+        retriever = cls(vector_store=vector_store, embedder=embedder)
         if path.exists():
             policies = json.loads(path.read_text(encoding="utf-8"))
             retriever.index_policies(policies)
@@ -117,8 +131,20 @@ class HybridPolicyRetriever:
         vec_hits: dict[str, float] = {}
         if mode != "bm25_only":
             q_vec = self.embedder.embed(query_original, secondary_en=query_english)
+            filters: dict[str, Any] = {}
+            if department_filter:
+                filters["department"] = department_filter
+            if language_filter:
+                filters["language"] = language_filter
+            if min_effective_date:
+                filters["effective_date_order"] = {
+                    "gte": date.fromisoformat(min_effective_date).toordinal()
+                }
             raw_hits = self.vector_store.search(
-                COLLECTION_POLICIES, q_vec, limit=len(self.docs) or 10, filter_fn=_passes_filter
+                COLLECTION_POLICIES,
+                q_vec,
+                limit=len(self.docs) or 10,
+                filters=filters,
             )
             vec_hits = {h["id"]: max(0.0, float(h["score"])) for h in raw_hits}
 

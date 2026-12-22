@@ -1,0 +1,114 @@
+{
+  "eval_samples": 20,
+  "settings_comparison": {
+    "bm25_only": {
+      "overall": {
+        "context_precision": 0.3833,
+        "faithfulness": 1.0,
+        "routing_accuracy": 0.9,
+        "valid_citation_rate": 1.0
+      },
+      "per_language": {
+        "en": {
+          "context_precision": 0.3333,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "te": {
+          "context_precision": 0.4,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "hi": {
+          "context_precision": 0.4,
+          "faithfulness": 1.0,
+          "routing_accuracy": 0.8,
+          "valid_citation_rate": 1.0
+        },
+        "mixed": {
+          "context_precision": 0.4,
+          "faithfulness": 1.0,
+          "routing_accuracy": 0.8,
+          "valid_citation_rate": 1.0
+        }
+      },
+      "max_routing_gap_pp": 20.0,
+      "gap_over_5pp_flagged": true
+    },
+    "vector_only": {
+      "overall": {
+        "context_precision": 0.4667,
+        "faithfulness": 1.0,
+        "routing_accuracy": 1.0,
+        "valid_citation_rate": 1.0
+      },
+      "per_language": {
+        "en": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "te": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "hi": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "mixed": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        }
+      },
+      "max_routing_gap_pp": 0.0,
+      "gap_over_5pp_flagged": false
+    },
+    "hybrid_reranked": {
+      "overall": {
+        "context_precision": 0.4667,
+        "faithfulness": 1.0,
+        "routing_accuracy": 1.0,
+        "valid_citation_rate": 1.0
+      },
+      "per_language": {
+        "en": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "te": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "hi": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        },
+        "mixed": {
+          "context_precision": 0.4667,
+          "faithfulness": 1.0,
+          "routing_accuracy": 1.0,
+          "valid_citation_rate": 1.0
+        }
+      },
+      "max_routing_gap_pp": 0.0,
+      "gap_over_5pp_flagged": false
+    }
+  },
+  "cross_lingual_to_english_top1_acc": 1.0
+}

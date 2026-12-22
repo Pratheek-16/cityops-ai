@@ -1,0 +1,146 @@
+# CityOps AI Audit Tracker
+
+This tracker records the audit scope supplied for the phased remediation. “Open” means the
+requested work has not yet been completed and verified. Existing demo behavior does not count as a
+production implementation.
+
+## Phase 0: Baseline
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| P0.1 | Capture the existing test-suite results and evaluation outputs in `evaluation/baseline/`. | Complete |
+| P0.2 | Record the complete issue inventory and update statuses after each phase. | Complete |
+| P0.3 | Complete runtime/dev dependency declarations and keep heavy ML packages optional. | Complete |
+
+### Baseline results
+
+- `python -m pytest -q`: 30 passed, 579 warnings.
+- `python -m ruff check .`: 89 findings.
+- Evaluation outputs and interpretation notes: [`evaluation/baseline/README.md`](../evaluation/baseline/README.md).
+- The baseline evaluations are synthetic/circular and the system benchmark uses in-memory fakes;
+  they are not valid production accuracy or throughput claims.
+
+## Phase 1: Make Architecture Claims True
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| C1 | Replace the handwritten workflow/checkpointer with a LangGraph `StateGraph`, `interrupt()`/`Command(resume=...)`, and durable Postgres checkpoints. | Implemented; live Postgres verification pending |
+| C2 | Implement real Kafka/Redpanda ingestion, a retrying worker and DLQ, DB-backed idempotency, real dispatch events, and Redis WebSocket fan-out. | Implemented; live broker verification pending |
+| C3 | Use Qdrant collections and payload indexes, filtered candidate search, filter-aware queries, and reindex/stale-vector cleanup. | Implemented; live Qdrant verification pending |
+| C4 | Use Redis for translation caching, distributed rate limits, dedupe locks, and WebSocket pub/sub; allow in-memory fakes only in tests. | Implemented; live Redis verification pending |
+| C5 | Use BGE-M3 embeddings by default; remove test-derived anchors and clearly isolate any hash embedder as a test fake. | Implemented; production image build blocked |
+| C6 | Train/load a real calibrated classifier and accurately record classifier, LLM, and rule-fallback provenance. | Blocked: no independent human-labelled training set |
+| C7 | Use safe structured LLM output, provider adapters, timeouts/retries, valid model configuration, and injection-safe input handling. | Implemented; default Anthropic model updated to `claude-haiku-5-5`; live provider verification pending |
+| C8 | Use real translation with caching; move sentence lookup data to test fixtures and report unavailable translations honestly. | Implemented; live provider verification pending |
+| C9 | Use priority ML only in shadow mode with independently human-reviewed labels, or remove unsupported claims. | Complete: production priority remains rule-based |
+| C10 | Schedule daily briefings at 06:00 Asia/Kolkata while retaining manual generation. | Implemented; container startup verification pending |
+| C11 | Containerize API, worker, and frontend; add migration/seed jobs and observability services; make the full Compose stack healthy and keep secrets out of Compose. | Config complete (Qdrant `/dev/tcp` healthcheck, `prometheus`, provisioned `grafana`, optional `seed` profile); full API image build & live stack verification pending |
+| C12 | Instrument LLM and workflow execution with Langfuse in a fail-open manner. | Implemented; live trace export verification pending |
+
+### Phase 1 implementation and verification
+
+- The workflow uses a LangGraph state graph and checkpoint-backed review resume. Unit tests cover
+  interrupt/resume, dispatch, retry/DLQ handling, and idempotent worker replay.
+- The production adapters now require Postgres checkpoints, Qdrant, Redis, and Kafka; in-memory
+  substitutes are located under `tests/`.
+- `infra/docker-compose.yml` was updated to fix the Qdrant healthcheck (using bash `/dev/tcp` since
+  the image has no `curl`/`wget`), move `seed` behind the optional `seed` profile so `api` depends
+  only on `migrate`, point Prometheus at `api:8000`, and add `prometheus` and provisioned `grafana`
+  services with secrets driven by `.env`.
+- `.env.example`, `services/common/config.py`, and `infra/docker-compose.yml` now default
+  `ANTHROPIC_MODEL` to `claude-haiku-5-5` instead of the retired `claude-3-5-sonnet-20241022`.
+- The Compose model validates with `docker compose --env-file .env.example -f
+  infra/docker-compose.yml config --quiet` (exit 0). The frontend image built successfully.
+- The API Docker image build has not yet been completed (earlier pip hash mismatch/slow downloads
+  for PyTorch CPU wheels), so live Compose end-to-end verification of `api`, `worker`, `migrate`,
+  `seed`, `prometheus`, and `grafana` remains pending. Note that the local `.env` is also missing
+  the new Compose-required keys (`INTERNAL_WORKER_TOKEN`, `LANGFUSE_DB_PASSWORD`,
+  `LANGFUSE_NEXTAUTH_SECRET`, `LANGFUSE_SALT`, `GRAFANA_ADMIN_PASSWORD`).
+- `python -m pytest -q`: 34 passed, 567 warnings.
+- `python -m ruff check . --statistics`: 75 findings remain (down from 89 at the Phase 0 baseline;
+  cleanup scheduled for Phase 5 / G10).
+- C6 remains blocked until a separately collected and independently labelled complaint dataset is
+  available. Rule-fallback and LLM provenance are recorded, but this is not a calibrated classifier.
+- Phase 2 has not started.
+
+## Phase 2: Logic Bugs
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| B1 | Replace English substring hazard scoring with configurable multilingual, word-boundary hazard terms and weights. | Open |
+| B2 | Ensure priority is consistent for equivalent complaints across English, Telugu, Hindi, and mixed language. | Open |
+| B3 | Use boundary-aware category fallback, resolve ties reliably, and avoid routing ordinary pipe leaks to fire. | Open |
+| B4 | Correct mixed-script literals and test that string literals do not combine Telugu and Devanagari scripts. | Open |
+| B5 | Fix false-positive PII masking and cover international/spaced mobile and landline formats. | Open |
+| B6 | Validate review decisions and overrides, require pending reviews, prevent repeat dispatch, and audit operator changes. | Open |
+| B7 | Define and enforce incident/ticket status transitions; rejection must not resolve the entire incident. | Open |
+| B8 | Prevent duplicate P1 reports from generating repeated review tasks. | Open |
+| B9 | Keep gray-zone duplicate reports pending until a reviewer/judge confirms the merge. | Open |
+| B10 | Prevent incident priority from decreasing automatically and append priority reasons. | Open |
+| B11 | Retrieve policy evidence independently of predicted category and validate policy support/category disagreement. | Open |
+| B12 | Remove identical no-op retries or make each retry change retrieval inputs and record that change. | Open |
+| B13 | Wire weather, SLA age, effective-date/version policy behavior, and current-policy selection to real data. | Open |
+| B14 | Query recent/latest sensor readings and nearby PostGIS entities instead of using stale startup snapshots/full-table reads. | Open |
+| B15 | Preserve cross-channel duplicate receipts as linked corroborating tickets; do not silently discard them. | Open |
+| B16 | Reuse SQLAlchemy engines/session factories per database URL. | Open |
+| B17 | Use consistent timezone-aware briefing windows, correct rendering/fonts, and a verifiable structured-facts check. | Open |
+| B18 | Validate bounding boxes, filter language in SQL, and use indexed PostGIS spatial queries. | Open |
+| B19 | Return a clean 404 when a requested briefing export is missing. | Open |
+| B20 | Calculate SLA deadlines using the applicable policy/department priority SLA instead of a fixed four hours. | Open |
+
+## Phase 3: Security
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| S1 | Authenticate protected read endpoints and validate WebSocket authentication before accepting connections. | Open |
+| S2 | Enforce bounded, Redis-backed public complaint rate limits and spam detection. | Open |
+| S3 | Use an environment-configured CORS allowlist; do not combine wildcard origins with credentials. | Open |
+| S4 | Store real users with hashed passwords; restrict demo accounts to development; enforce strong production JWT secrets and login limits. | Open |
+| S5 | Scope department officers to their own department’s records and permitted actions. | Open |
+| S6 | Keep unmasked PII out of events/logs and restrict original complaint text in API responses. | Open |
+| S7 | Layer prompt-injection defenses with delimiter escaping, strict model-output validation, and capped keyword effects. | Open |
+| S8 | Make destructive imports explicitly confirmed, backed up, dry-runnable, and processed as observable background jobs. | Open |
+
+## Phase 4: Honest Evaluation
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| E1 | Create a held-out, cluster-separated evaluation set with at least 500 items and 100 per language, including appropriately licensed public data. | Open |
+| E2 | Remove test-set-derived phrases, anchors, place names, and keywords from runtime code. | Open |
+| E3 | Use independently annotated priority labels and report precision/recall with confidence intervals. | Open |
+| E4 | Report overall/per-language metrics with bootstrap intervals for classification, dedupe, routing, translation, and briefing. | Open |
+| E5 | Investigate and report language and ward fairness gaps before/after changes. | Open |
+| E6 | Benchmark the real service stack and report p50/p95/p99 latency, throughput, cost, and what was mocked. | Open |
+| E7 | Regenerate the full report from honest held-out measurements without tuning on the test set. | Open |
+
+## Phase 5: Engineering Cleanup
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| G1 | Remove app-factory import-time effects and `create_all`; use Alembic and explicit seed commands. | Open |
+| G2 | Resolve runtime data paths from a configured base directory. | Open |
+| G3 | Keep blocking database/workflow/LLM work off async event loops. | Open |
+| G4 | Use SRID-aware PostGIS geometry and real GiST indexes, verified against PostGIS. | Open |
+| G5 | Use timezone-aware UTC throughout and Asia/Kolkata only for display/briefing boundaries. | Open |
+| G6 | Separate liveness and readiness checks and report active backends. | Open |
+| G7 | Add operational counters/histograms and provision corresponding Grafana views. | Open |
+| G8 | Validate timestamps and jurisdiction; explicitly handle/use complaint metadata. | Open |
+| G9 | Improve frontend auth/session handling, API error states, and generated API types. | Open |
+| G10 | Add type checking and pre-commit alongside a clean Ruff run. | Open |
+
+## Phase 6: Documentation
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| D1 | Rewrite the README to match real architecture, working startup steps, real-vs-simulated behavior, limitations, evaluation, and test modes. | Open |
+| D2 | Update assumptions and demo instructions to match verified code behavior. | Open |
+| D3 | Close or explicitly justify every audit item and keep this tracker current. | Open |
+
+## Definition of Done
+
+- Every item above is verified as fixed or has a documented, justified exception.
+- Compose starts the real stack and real-stack integration tests pass.
+- README and documentation claims match implemented behavior.
+- Each B* and S* bug has a regression test.
+- Evaluation uses held-out, independently labelled data and reports per-language results with
+  confidence intervals.

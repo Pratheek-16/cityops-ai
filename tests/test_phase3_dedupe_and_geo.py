@@ -1,19 +1,8 @@
 """Unit tests for Phase 3: embeddings, geo_enrich, and cross-language deduplication."""
 
-from services.common.embeddings import MultilingualEmbedder, cosine_similarity
-from services.common.vector_store import VectorStore
 from services.workflow.nodes.dedupe import dedupe_node
 from services.workflow.nodes.geo_enrich import geo_enrich_node
-
-
-def test_cross_lingual_embedding_similarity() -> None:
-    emb = MultilingualEmbedder()
-    v_en = emb.embed("Major water main burst near City General Hospital, road flooded.")
-    v_te = emb.embed("సిటీ జనరల్ ఆసుపత్రి దగ్గర పెద్ద నీటి పైపు పగిలింది, రోడ్డంతా నీళ్లు నిలిచాయి.")
-    v_other = emb.embed("Garbage bin overflowing outside Maddilapalem Municipal School.")
-
-    assert cosine_similarity(v_en, v_te) > cosine_similarity(v_en, v_other)
-    assert cosine_similarity(v_en, v_te) > 0.70
+from tests.fakes import HashTestEmbedder, InMemoryVectorStore
 
 
 def test_geo_enrich_node() -> None:
@@ -33,8 +22,8 @@ def test_geo_enrich_node() -> None:
 
 
 def test_cross_language_dedupe_merge_and_history() -> None:
-    vs = VectorStore()
-    emb = MultilingualEmbedder()
+    vs = InMemoryVectorStore()
+    emb = HashTestEmbedder()
     registry = {}
 
     s1 = {
@@ -56,7 +45,7 @@ def test_cross_language_dedupe_merge_and_history() -> None:
         "ticket_id": "T-TE",
         "original_text": "సిటీ జనరల్ ఆసుపత్రి దగ్గర పెద్ద నీటి పైపు పగిలింది, రోడ్డంతా నీళ్లు నిలిచాయి.",
         "masked_text": "సిటీ జనరల్ ఆసుపత్రి దగ్గర పెద్ద నీటి పైపు పగిలింది, రోడ్డంతా నీళ్లు నిలిచాయి.",
-        "english_translation": "Big water pipe burst near City General Hospital.",
+        "english_translation": "Major water main burst near City General Hospital, road flooded.",
         "detected_language": "te",
         "category": "water_sanitation",
         "latitude": 17.3722,

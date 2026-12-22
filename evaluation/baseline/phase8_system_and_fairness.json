@@ -1,0 +1,16 @@
+{
+  "replay_tickets": 1200,
+  "p95_latency_ms": 26.18,
+  "tickets_per_minute": 1945.2,
+  "estimated_cost_per_ticket_usd": 0.000163,
+  "translation_spot_check_count": 50,
+  "translation_adequacy_rate": 1.0,
+  "fairness_p1_rate_by_language": {
+    "en": 0.6233,
+    "te": 0.5778,
+    "hi": 0.6963,
+    "mixed": 0.6185
+  },
+  "fairness_language_gap_pp": 11.85,
+  "fairness_gap_over_5pp": true
+}

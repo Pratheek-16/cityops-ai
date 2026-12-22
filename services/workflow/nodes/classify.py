@@ -4,7 +4,7 @@ from typing import Any
 
 from models.classifier import MultilingualClassifier
 from services.common.config import get_settings
-from services.common.llm import LLMAdapter
+from services.common.llm import LLMAdapter, LLMProviderError
 
 
 def classify_node(
@@ -17,23 +17,41 @@ def classify_node(
     text = state.get("masked_text") or state["original_text"]
     en_text = state.get("english_translation", "")
     audit = list(state.get("audit_log", []))
+    fallback_error: str | None = None
 
     if classifier is not None:
         cat, conf = classifier.predict(text)
         source = "multilingual_classifier"
-        if conf < threshold:
-            llm_client = llm or LLMAdapter()
-            cat, conf = llm_client.classify_complaint(text, en_text)
-            source = "llm_fallback"
+        should_try_llm = conf < threshold
     else:
-        llm_client = llm or LLMAdapter()
-        cat, conf = llm_client.classify_complaint(text, en_text)
-        source = "llm_baseline"
+        cat, conf = "", 0.0
+        source = "llm"
+        should_try_llm = True
 
-    audit.append({"node": "classify", "source": source, "category": cat, "confidence": round(conf, 4)})
+    if should_try_llm:
+        llm_client = llm or LLMAdapter()
+        try:
+            result = llm_client.classify_with_provenance(text, en_text)
+            cat, conf = result.category, result.confidence
+            source = f"llm:{result.provider}"
+        except LLMProviderError as exc:
+            cat, conf = LLMAdapter.rule_fallback(f"{text} {en_text}")
+            source = "rule_fallback"
+            fallback_error = type(exc).__name__
+
+    audit_entry = {
+        "node": "classify",
+        "source": source,
+        "category": cat,
+        "confidence": round(conf, 4),
+    }
+    if fallback_error:
+        audit_entry["provider_error"] = fallback_error
+    audit.append(audit_entry)
     return {
         **state,
         "category": cat,
         "category_confidence": conf,
+        "classification_source": source,
         "audit_log": audit,
     }

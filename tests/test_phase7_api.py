@@ -5,11 +5,14 @@ from pathlib import Path
 
 import httpx
 
-from services.api.main import create_app
+from tests.fakes import build_test_app
 
 
 def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
-    app = create_app(database_url=f"sqlite:///{tmp_path / 'api_test.db'}")
+    app, broker = build_test_app(
+        database_url=f"sqlite:///{tmp_path / 'api_test.db'}",
+        seed_data_dir=tmp_path / "seed-data",
+    )
 
     async def _run() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -39,7 +42,7 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
                 )
             ).json()["access_token"]
 
-            resp = await client.post(
+            queued_resp = await client.post(
                 "/complaints",
                 json={
                     "text": "Strong gas leak smell near Madhapur market!",
@@ -47,12 +50,32 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
                     "longitude": 78.5365,
                 },
             )
+            assert queued_resp.status_code == 202
+            queued = broker.consume("complaints.raw")
+            assert len(queued) == 1
+            worker_payload = {
+                **queued[0]["complaint"],
+                "ingestion_id": queued[0]["message_id"],
+            }
+            resp = await client.post(
+                "/internal/complaints/process",
+                json=worker_payload,
+                headers={"X-CityOps-Worker-Token": "test-worker-token"},
+            )
             assert resp.status_code == 200
             body = resp.json()
             assert body["priority"] == "P1"
             assert body["interrupted"] is True
             ticket_id = body["ticket_id"]
             incident_id = body["incident_id"]
+
+            retried = await client.post(
+                "/internal/complaints/process",
+                json=worker_payload,
+                headers={"X-CityOps-Worker-Token": "test-worker-token"},
+            )
+            assert retried.status_code == 200
+            assert retried.json()["status"] == "duplicate_ignored"
 
             bbox_res = await client.get("/incidents?bbox=78.40,17.30,78.60,17.50")
             assert bbox_res.status_code == 200

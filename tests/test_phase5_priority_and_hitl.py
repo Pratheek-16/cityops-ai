@@ -1,10 +1,10 @@
 """Unit tests for Phase 5: priority scoring, HITL interrupt/resume, and dispatch."""
 
-from pathlib import Path
+from langgraph.checkpoint.memory import InMemorySaver
 
 from services.workflow.graph import CityOpsWorkflowGraph
 from services.workflow.nodes.prioritize import prioritize_node
-from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
+from tests.fakes import InMemoryBroker, build_test_retriever
 
 
 def test_prioritize_reasons_and_p1() -> None:
@@ -23,9 +23,11 @@ def test_prioritize_reasons_and_p1() -> None:
 
 
 def test_workflow_p1_interrupt_checkpoint_resume_and_dispatch() -> None:
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
+    retriever = build_test_retriever()
     graph = CityOpsWorkflowGraph(
         retriever=retriever,
+        broker=InMemoryBroker(),
+        checkpointer=InMemorySaver(),
         sensitive_places=[
             {
                 "place_id": "SP01",
@@ -63,8 +65,12 @@ def test_workflow_p1_interrupt_checkpoint_resume_and_dispatch() -> None:
 
 
 def test_duplicate_skips_routing_and_reprioritizes() -> None:
-    retriever = HybridPolicyRetriever.from_json(Path("data/policies/policies.json"))
-    graph = CityOpsWorkflowGraph(retriever=retriever)
+    retriever = build_test_retriever()
+    graph = CityOpsWorkflowGraph(
+        retriever=retriever,
+        broker=InMemoryBroker(),
+        checkpointer=InMemorySaver(),
+    )
 
     # First complaint (P3 solid waste) -> auto-dispatches
     first = graph.run(

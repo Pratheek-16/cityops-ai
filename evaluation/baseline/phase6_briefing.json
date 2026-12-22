@@ -1,0 +1,13 @@
+{
+  "fact_check_passed": true,
+  "factual_accuracy": 1.0,
+  "coverage": 1.0,
+  "hallucination_caught": true,
+  "html_exists": true,
+  "pdf_exists": true,
+  "metrics_snapshot": {
+    "total_tickets": 120,
+    "sensor_anomalies": 5,
+    "sla_breaches": 33
+  }
+}
