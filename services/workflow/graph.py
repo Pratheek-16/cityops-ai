@@ -7,9 +7,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
 from models.classifier import MultilingualClassifier
+from services.common.config import get_settings
 from services.common.embeddings import MultilingualEmbedder
 from services.common.events import EventPublisher
 from services.common.llm import LLMAdapter
+from services.common.models import Incident
 from services.common.tracing import traced
 from services.common.vector_store import VectorStore
 from services.workflow.nodes.classify import classify_node
@@ -130,6 +132,7 @@ class CityOpsWorkflowGraph:
         embedder: MultilingualEmbedder | None = None,
         classifier: MultilingualClassifier | None = None,
         llm: LLMAdapter | None = None,
+        session_factory: Any | None = None,
         sensitive_places: list[dict[str, Any]] | None = None,
         sensor_events: list[dict[str, Any]] | None = None,
     ) -> None:
@@ -139,12 +142,29 @@ class CityOpsWorkflowGraph:
         self.classifier = classifier
         self.llm = llm or LLMAdapter()
         self.broker = broker
+        self.session_factory = session_factory
         self.checkpointer = WorkflowCheckpointer(checkpointer)
-        self.sensitive_places = sensitive_places or []
-        self.sensor_events = sensor_events or []
-        self.incidents_registry: dict[str, dict[str, Any]] = {}
+        self._test_sensitive_places = sensitive_places
+        self._test_sensor_events = sensor_events
+        self._ephemeral_incidents: dict[str, dict[str, Any]] = {}
         self.graph = self._compile(checkpointer)
         self.checkpointer.bind(self.graph)
+
+    def _geo_enrich(self, state: TicketState) -> dict[str, Any]:
+        window_min = get_settings().sensor_window_minutes
+        if self.session_factory is not None:
+            with self.session_factory() as db:
+                return geo_enrich_node(
+                    state,
+                    session=db,
+                    sensor_window_minutes=window_min,
+                )
+        return geo_enrich_node(
+            state,
+            sensitive_places=self._test_sensitive_places or [],
+            sensor_events=self._test_sensor_events or [],
+            sensor_window_minutes=window_min,
+        )
 
     def _compile(self, saver: BaseCheckpointSaver) -> Any:
         builder = StateGraph(TicketState)
@@ -153,21 +173,16 @@ class CityOpsWorkflowGraph:
             "classify",
             lambda state: classify_node(state, classifier=self.classifier, llm=self.llm),
         )
-        builder.add_node(
-            "geo_enrich",
-            lambda state: geo_enrich_node(
-                state,
-                sensitive_places=self.sensitive_places,
-                sensor_events=self.sensor_events,
-            ),
-        )
+        builder.add_node("geo_enrich", self._geo_enrich)
         builder.add_node(
             "dedupe",
             lambda state: dedupe_node(
                 state,
                 vector_store=self.vector_store,
                 embedder=self.embedder,
-                incidents_registry=self.incidents_registry,
+                incidents_registry=(
+                    None if self.session_factory is not None else self._ephemeral_incidents
+                ),
             ),
         )
         builder.add_node("duplicate_priority", self._prioritize_duplicate)
@@ -246,11 +261,25 @@ class CityOpsWorkflowGraph:
 
     def clear_complaint_vectors(self) -> None:
         self.vector_store.clear("complaints_embeddings")
-        self.incidents_registry.clear()
+        self._ephemeral_incidents.clear()
+
+    def _load_existing_incident(self, incident_id: str) -> dict[str, Any]:
+        # R6: Read incident state from Postgres/DB as the single source of truth.
+        if self.session_factory is not None:
+            with self.session_factory() as db:
+                inc = db.get(Incident, incident_id)
+                if inc is not None:
+                    return {
+                        "department": inc.department,
+                        "priority": inc.priority,
+                        "priority_reasons": list(inc.priority_reasons or []),
+                        "report_count": int(inc.report_count or 1) + 1,
+                    }
+        return self._ephemeral_incidents.get(incident_id, {})
 
     def _prioritize_duplicate(self, state: TicketState) -> dict[str, Any]:
         incident_id = state["duplicate_of"]
-        existing = self.incidents_registry.get(incident_id, {})
+        existing = self._load_existing_incident(incident_id)
         report_count = existing.get("report_count", 2)
         prev_priority = existing.get("priority")
         prev_reasons = existing.get("priority_reasons")
@@ -269,9 +298,9 @@ class CityOpsWorkflowGraph:
         updated["department"] = existing.get(
             "department", state.get("category", "escalated")
         )
-        if incident_id in self.incidents_registry:
-            self.incidents_registry[incident_id]["priority"] = updated.get("priority")
-            self.incidents_registry[incident_id]["priority_reasons"] = updated.get(
+        if self.session_factory is None and incident_id in self._ephemeral_incidents:
+            self._ephemeral_incidents[incident_id]["priority"] = updated.get("priority")
+            self._ephemeral_incidents[incident_id]["priority_reasons"] = updated.get(
                 "priority_reasons", []
             )
         return updated
@@ -279,10 +308,14 @@ class CityOpsWorkflowGraph:
     def _prioritize_incident(self, state: TicketState) -> dict[str, Any]:
         updated = prioritize_node(state)
         incident_id = updated.get("incident_id")
-        if incident_id and incident_id in self.incidents_registry:
-            self.incidents_registry[incident_id]["department"] = updated.get("department")
-            self.incidents_registry[incident_id]["priority"] = updated.get("priority")
-            self.incidents_registry[incident_id]["priority_reasons"] = updated.get(
+        if (
+            self.session_factory is None
+            and incident_id
+            and incident_id in self._ephemeral_incidents
+        ):
+            self._ephemeral_incidents[incident_id]["department"] = updated.get("department")
+            self._ephemeral_incidents[incident_id]["priority"] = updated.get("priority")
+            self._ephemeral_incidents[incident_id]["priority_reasons"] = updated.get(
                 "priority_reasons", []
             )
         return updated
@@ -303,8 +336,10 @@ class CityOpsWorkflowGraph:
         if not isinstance(decision, dict):
             raise TypeError("Review resume payload must be an object.")
         human_decision = decision.get("decision")
-        if human_decision not in {"approved", "edited", "rejected"}:
-            raise ValueError("Review decision must be approved, edited, or rejected.")
+        if human_decision not in {"approved", "edited", "rejected", "merge", "keep_separate"}:
+            raise ValueError(
+                "Review decision must be approved, edited, rejected, merge, or keep_separate."
+            )
         audit = list(reviewed.get("audit_log", []))
         audit.append({"node": "human_review", "status": "decision_received", "decision": human_decision})
         return {

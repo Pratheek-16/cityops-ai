@@ -36,6 +36,7 @@ class QdrantVectorStore:
         "ticket_id": "keyword",
         "incident_id": "keyword",
         "reported_at": "keyword",
+        "reported_at_epoch": "float",
         "effective_date": "keyword",
         "effective_date_order": "integer",
         "latitude": "float",

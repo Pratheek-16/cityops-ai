@@ -1,5 +1,6 @@
 """Workflow node 3: cross-language geospatial deduplication and incident clustering."""
 
+import math
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -55,11 +56,60 @@ def dedupe_node(
         if isinstance(reported_at_raw, str)
         else (reported_at_raw or datetime.now(UTC).replace(tzinfo=None))
     )
+    reported_at_utc = (
+        reported_at.astimezone(UTC)
+        if reported_at.tzinfo is not None
+        else reported_at.replace(tzinfo=UTC)
+    )
+    reported_at_epoch = float(reported_at_utc.timestamp())
 
-    candidates = vector_store.search(COLLECTION_COMPLAINTS, vec, limit=15)
+    # R2 (C3): Filter candidates by geographic bbox + numeric epoch window in the vector store
+    # BEFORE ranking by similarity, so far-away similar items never crowd out nearby duplicates.
+    lat_delta = radius_m / 111_320.0
+    cos_lat = max(0.1, abs(math.cos(math.radians(lat))))
+    lon_delta = radius_m / (111_320.0 * cos_lat)
+    window_seconds = window_hours * 3600.0
+    search_filters: dict[str, Any] = {
+        "latitude": {"gte": lat - lat_delta, "lte": lat + lat_delta},
+        "longitude": {"gte": lon - lon_delta, "lte": lon + lon_delta},
+        "reported_at_epoch": {
+            "gte": reported_at_epoch - window_seconds,
+            "lte": reported_at_epoch + window_seconds,
+        },
+    }
+
+    candidates = vector_store.search(
+        COLLECTION_COMPLAINTS,
+        vec,
+        limit=15,
+        filters=search_filters,
+    )
+    # Query bbox-only (no time cap) for recurring historical incidents
+    bbox_only_filters = {
+        "latitude": search_filters["latitude"],
+        "longitude": search_filters["longitude"],
+    }
+    history_candidates = vector_store.search(
+        COLLECTION_COMPLAINTS,
+        vec,
+        limit=10,
+        filters=bbox_only_filters,
+    )
     best_match: dict[str, Any] | None = None
     best_score = 0.0
     related_history: list[str] = []
+
+    for cand in history_candidates:
+        p = cand["payload"]
+        dist = haversine_meters(lat, lon, p["latitude"], p["longitude"])
+        if dist > radius_m:
+            continue
+        cand_time = datetime.fromisoformat(p["reported_at"])
+        gap_hours = abs((reported_at - cand_time).total_seconds()) / 3600.0
+        if gap_hours > window_hours and cand["score"] >= 0.65:
+            inc_id_hist = p["incident_id"]
+            if inc_id_hist not in related_history:
+                related_history.append(inc_id_hist)
 
     for cand in candidates:
         p = cand["payload"]
@@ -69,8 +119,6 @@ def dedupe_node(
         cand_time = datetime.fromisoformat(p["reported_at"])
         gap_hours = abs((reported_at - cand_time).total_seconds()) / 3600.0
         if gap_hours > window_hours:
-            if cand["score"] >= 0.65:
-                related_history.append(p["incident_id"])
             continue
 
         score = compute_dedupe_score(
@@ -142,6 +190,7 @@ def dedupe_node(
             "latitude": lat,
             "longitude": lon,
             "reported_at": reported_at.isoformat(),
+            "reported_at_epoch": reported_at_epoch,
         },
     )
 

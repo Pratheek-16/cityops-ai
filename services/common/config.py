@@ -58,6 +58,9 @@ class Settings(BaseSettings):
     api_internal_url: str = "http://api:8000"
     internal_worker_token: str = ""
 
+    # Geo / Sensors
+    sensor_window_minutes: int = 60
+
     # Security
     jwt_secret_key: str = "change-me-in-production-super-secret-key"
     jwt_algorithm: str = "HS256"

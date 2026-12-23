@@ -134,7 +134,10 @@ def prioritize_node(
     prev_reasons = list(state.get("priority_reasons", []))
     merged_reasons = list(dict.fromkeys([*prev_reasons, *reasons]))
 
-    needs_human = bool(state.get("needs_human", False)) or (priority == "P1")
+    # R1 (B8): Do NOT set needs_human=True unconditionally for P1 here.
+    # human_review.should_interrupt() decides whether to interrupt so plain
+    # duplicates of an existing P1 incident do not flood the review queue.
+    needs_human = bool(state.get("needs_human", False))
 
     audit = list(state.get("audit_log", []))
     audit.append(

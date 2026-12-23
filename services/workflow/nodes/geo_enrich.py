@@ -82,6 +82,39 @@ def geo_enrich_node(
     cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=sensor_window_minutes)
 
     if session is not None:
+        is_postgis = (
+            session.bind is not None and session.bind.dialect.name == "postgresql"
+        )
+        if is_postgis:
+            from sqlalchemy import func
+
+            point = func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326)
+            place_rows = (
+                session.query(SensitivePlace)
+                .filter(
+                    func.ST_DWithin(
+                        func.Geography(SensitivePlace.geom),
+                        func.Geography(point),
+                        sensitive_radius_m,
+                    )
+                )
+                .all()
+            )
+            inc_rows = (
+                session.query(Incident)
+                .filter(
+                    func.ST_DWithin(
+                        func.Geography(Incident.geom),
+                        func.Geography(point),
+                        sensor_radius_m,
+                    )
+                )
+                .all()
+            )
+        else:
+            place_rows = session.query(SensitivePlace).all()
+            inc_rows = session.query(Incident).all()
+
         places = [
             {
                 "place_id": p.place_id,
@@ -90,7 +123,7 @@ def geo_enrich_node(
                 "latitude": p.latitude,
                 "longitude": p.longitude,
             }
-            for p in session.query(SensitivePlace).all()
+            for p in place_rows
         ]
         sensor_rows = (
             session.query(SensorEvent)
@@ -107,7 +140,7 @@ def geo_enrich_node(
                 "latitude": inc.latitude,
                 "longitude": inc.longitude,
             }
-            for inc in session.query(Incident).all()
+            for inc in inc_rows
         ]
     else:
         places = sensitive_places or []

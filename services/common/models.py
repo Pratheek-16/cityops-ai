@@ -125,6 +125,7 @@ class Ticket(Base):
     is_synthetic = Column(Boolean, nullable=False, default=False)
     needs_human = Column(Boolean, nullable=False, default=False)
     human_decision = Column(String(32), nullable=True)
+    pending_merge_of = Column(String(36), nullable=True, index=True)
     audit_log = Column(JSON, nullable=False, default=list)
     reported_at = Column(DateTime, nullable=False, default=_utc_now)
     created_at = Column(DateTime, nullable=False, default=_utc_now)

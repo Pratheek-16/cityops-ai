@@ -18,7 +18,9 @@ def test_prioritize_reasons_and_p1() -> None:
     }
     out = prioritize_node(state, report_count=3, weather_alert=True)
     assert out["priority"] == "P1"
-    assert out["needs_human"] is True
+    from services.workflow.nodes.human_review import should_interrupt
+
+    assert should_interrupt(out) is True
     assert len(out["priority_reasons"]) >= 4
 
 

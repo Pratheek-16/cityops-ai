@@ -147,7 +147,7 @@ ALLOWED_DEPARTMENTS = {
     "escalated",
 }
 ALLOWED_PRIORITIES = {"P1", "P2", "P3", "P4"}
-ALLOWED_REVIEW_DECISIONS = {"approved", "edited", "rejected"}
+ALLOWED_REVIEW_DECISIONS = {"approved", "edited", "rejected", "merge", "keep_separate"}
 SLA_HOURS_BY_PRIORITY: dict[str, int] = {
     "P1": 2,
     "P2": 4,
@@ -317,29 +317,6 @@ def create_app(
             }
             for p in policy_rows
         ]
-        places = [
-            {
-                "place_id": p.place_id,
-                "name": p.name,
-                "place_type": p.place_type,
-                "latitude": p.latitude,
-                "longitude": p.longitude,
-            }
-            for p in s.query(SensitivePlace).all()
-        ]
-        sensors = [
-            {
-                "sensor_id": ev.sensor_id,
-                "sensor_type": ev.sensor_type,
-                "latitude": ev.latitude,
-                "longitude": ev.longitude,
-                "value": ev.value,
-                "unit": ev.unit,
-                "is_anomaly": ev.is_anomaly,
-                "anomaly_reason": ev.anomaly_reason,
-            }
-            for ev in s.query(SensorEvent).all()
-        ]
 
     retriever = HybridPolicyRetriever(vector_store=vector_store, embedder=embedder)
     retriever.index_policies(policies)
@@ -349,8 +326,7 @@ def create_app(
         embedder=embedder,
         broker=broker,
         checkpointer=checkpointer,
-        sensitive_places=places,
-        sensor_events=sensors,
+        session_factory=session_factory,
     )
     scheduler = BackgroundScheduler(timezone=ZoneInfo("Asia/Kolkata"))
 
@@ -468,7 +444,13 @@ def create_app(
             )
 
             inc_id = state.get("incident_id") or str(uuid.uuid4())
-            inc = db.get(Incident, inc_id)
+            # R6: Lock incident row on Postgres so concurrent duplicates never lose increments
+            inc = (
+                db.query(Incident)
+                .filter(Incident.incident_id == inc_id)
+                .with_for_update()
+                .first()
+            )
             if inc is None:
                 inc = Incident(
                     incident_id=inc_id,
@@ -522,6 +504,7 @@ def create_app(
                 geom=f"POINT({norm.longitude} {norm.latitude})",
                 is_synthetic=norm.is_synthetic,
                 needs_human=bool(state.get("interrupted", False)),
+                pending_merge_of=state.get("pending_merge_of"),
                 audit_log=state.get("audit_log", []),
                 reported_at=norm.reported_at,
             )
@@ -961,39 +944,52 @@ def create_app(
 
     @app.get("/reviews")
     def list_reviews(
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
         user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
-        seen: set[str] = set()
-        items: list[dict[str, Any]] = []
-        for p in workflow.checkpointer.list_pending():
-            tid = p["ticket_id"]
-            seen.add(tid)
-            items.append(p)
+        # R4 (S5/S6) & N7: Query pending reviews directly from tickets table with pagination;
+        # never return raw LangGraph checkpoint state.
+        role = user.get("role")
+        can_see_raw = role in ("Admin", "Operator")
+        q = db.query(Ticket).filter(
+            Ticket.needs_human.is_(True),
+            Ticket.human_decision.is_(None),
+        )
+        if role == "Department Officer":
+            dept = user.get("department")
+            if not dept:
+                return []
+            q = q.filter(Ticket.department == dept)
+
         rows = (
-            db.query(Ticket)
-            .filter(Ticket.needs_human.is_(True), Ticket.human_decision.is_(None))
-            .order_by(Ticket.reported_at.desc())
-            .limit(100)
+            q.order_by(Ticket.reported_at.desc())
+            .offset(offset)
+            .limit(limit)
             .all()
         )
+        items: list[dict[str, Any]] = []
         for r in rows:
-            if r.ticket_id in seen:
-                continue
             inc = db.get(Incident, r.incident_id) if r.incident_id else None
-            items.append(
-                {
-                    "ticket_id": r.ticket_id,
-                    "source": r.source,
-                    "original_text": r.original_text,
-                    "english_translation": r.english_translation or r.original_text,
-                    "detected_language": r.detected_language,
-                    "department": r.department,
-                    "priority": r.priority,
-                    "priority_reasons": inc.priority_reasons if inc else [],
-                    "cited_policy": inc.cited_policy if inc else None,
-                }
-            )
+            entry: dict[str, Any] = {
+                "ticket_id": r.ticket_id,
+                "incident_id": r.incident_id,
+                "source": r.source,
+                "detected_language": r.detected_language,
+                "masked_text": r.masked_text or "",
+                "english_translation": r.english_translation or r.masked_text or "",
+                "category": r.category,
+                "department": r.department,
+                "priority": r.priority,
+                "priority_reasons": inc.priority_reasons if inc else [],
+                "cited_policy": inc.cited_policy if inc else None,
+                "pending_merge_of": r.pending_merge_of,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            if can_see_raw:
+                entry["original_text"] = r.original_text
+            items.append(entry)
         return items
 
     @app.post("/reviews/{ticket_id}/decision")
@@ -1020,7 +1016,13 @@ def create_app(
                 detail=f"Invalid priority_override {req.priority_override!r}.",
             )
 
-        t = db.get(Ticket, ticket_id)
+        # R7: Lock ticket row to prevent double-decision race conditions
+        t = (
+            db.query(Ticket)
+            .filter(Ticket.ticket_id == ticket_id)
+            .with_for_update()
+            .first()
+        )
         if t is None:
             raise HTTPException(status_code=404, detail="Review ticket not found")
         # B6: require ticket to be genuinely pending (idempotent 409 on replay)
@@ -1035,17 +1037,50 @@ def create_app(
         REVIEWS_COUNTER.inc()
         old_dept = t.department
         old_priority = t.priority
-        resumed = workflow.resume(
-            ticket_id,
-            human_decision=req.decision,
-            department_override=req.department_override,
-            priority_override=req.priority_override,
-        )
+        try:
+            resumed = workflow.resume(
+                ticket_id,
+                human_decision=req.decision,
+                department_override=req.department_override,
+                priority_override=req.priority_override,
+            )
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=409,
+                detail="Review interrupt is no longer pending.",
+            ) from exc
+
         t.human_decision = req.decision
         t.needs_human = False
         t.department = resumed.get("department", t.department)
         t.priority = resumed.get("priority", t.priority)
         t.status = "rejected" if req.decision == "rejected" else resumed.get("status", "dispatched")
+
+        # R5 (B9): Resolve gray-zone merge / keep_separate explicitly
+        merged_from_incident: str | None = None
+        if req.decision == "merge" and t.pending_merge_of:
+            candidate_inc = (
+                db.query(Incident)
+                .filter(Incident.incident_id == t.pending_merge_of)
+                .with_for_update()
+                .first()
+            )
+            if candidate_inc is not None:
+                merged_from_incident = t.incident_id
+                t.incident_id = candidate_inc.incident_id
+                candidate_inc.report_count = int(candidate_inc.report_count or 1) + 1
+                priority_rank = {"P1": 4, "P2": 3, "P3": 2, "P4": 1}
+                if priority_rank.get(t.priority, 0) > priority_rank.get(candidate_inc.priority, 0):
+                    candidate_inc.priority = t.priority
+                existing_reasons = list(candidate_inc.priority_reasons or [])
+                for reason in resumed.get("priority_reasons", []) or []:
+                    if reason not in existing_reasons:
+                        existing_reasons.append(reason)
+                candidate_inc.priority_reasons = existing_reasons
+            t.pending_merge_of = None
+        elif req.decision == "keep_separate":
+            t.pending_merge_of = None
+
         audit = list(resumed.get("audit_log", t.audit_log or []))
         audit.append(
             {
@@ -1057,12 +1092,13 @@ def create_app(
                 "new_department": t.department,
                 "old_priority": old_priority,
                 "new_priority": t.priority,
+                "merged_from_incident": merged_from_incident,
             }
         )
         t.audit_log = audit
 
         # B7: rejecting one ticket must NOT resolve the whole incident
-        if t.incident_id and req.decision != "rejected":
+        if t.incident_id and req.decision not in ("rejected", "merge"):
             inc = db.get(Incident, t.incident_id)
             if inc:
                 inc.department = t.department

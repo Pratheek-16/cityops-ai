@@ -141,6 +141,24 @@ production implementation.
 | G9 | Improve frontend auth/session handling, API error states, and generated API types. | Open |
 | G10 | Add type checking and pre-commit alongside a clean Ruff run. | Partially fixed (`ruff check --fix` reduced findings from 89 → 52, of which 43 are FastAPI `B008` `Depends()` defaults; mypy/pre-commit remain open) |
 
+## Round-2 Phase 1: Re-Audit Defect Fixes (R1–R7)
+
+| Item | Defect | Status |
+|---|---|---|
+| R1 (B8) | Review-queue flooding on duplicate P1 reports | Fixed (e2e verified: 1 P1 + 50 near-identical duplicates → 1 review in DB & `/reviews`, `report_count == 51`; P3→P1 escalation creates review) |
+| R2 (C3) | Dedupe candidate search had no vector-store bbox/time filters & used keyword ISO date | Fixed (numeric `reported_at_epoch` float index + lat/lon bbox filters sent to vector store; separate bbox-only `related_history` lookup; e2e verified past 30 far similar items + mocked Qdrant filter test; live Qdrant verification pending) |
+| R3 (B14) | Frozen startup sensor/place snapshots without `recorded_at` | Fixed (startup snapshots removed; `geo_enrich` queries live DB per ticket with `SENSOR_WINDOW_MINUTES=60` and PostGIS `ST_DWithin` / SQLite haversine fallback; e2e verified; live PostGIS verification pending) |
+| R4 (S5/S6) | `/reviews` leaked raw LangGraph checkpoint state, PII, and ignored Department Officer scope | Fixed (explicit safe fields only, `original_text` restricted to Admin/Operator, `Department Officer` filtered by JWT `department`, queried from `tickets` table with pagination; e2e verified) |
+| R5 (B9) | Gray-zone `pending_merge_of` was never resolved | Fixed (added `pending_merge_of` column + Alembic `0004_ticket_pending_merge`, `merge`/`keep_separate` actions in API & workflow; e2e verified; UI buttons still pending) |
+| R6 | In-memory `incidents_registry` lost state across restarts/replicas | Fixed (DB single source of truth via `session_factory` + `with_for_update()` on Postgres; simulated restart e2e verified; 20-way Postgres concurrency test pending live Postgres) |
+| R7 | Review decision races & `KeyError` 500s | Fixed (`with_for_update()` on ticket row + `KeyError` → 409; concurrent double-decision e2e verified returning `[200, 409]`) |
+
+### Round-2 Phase 1 verification
+
+- Failing tests written first in [`tests/test_r2_phase1_e2e.py`](../tests/test_r2_phase1_e2e.py) (reproduced R1 returning 100 reviews, R2 missing nearby duplicate & missing `reported_at_epoch`, R3 stale/invisible post-startup sensor, R4 leaking `audit_log` & raw state).
+- After fixes: `python -m pytest -q` → **71 passed, 0 failed, 0 warnings**.
+- `python -m ruff check . --statistics` → **59 findings** (`43` FastAPI `B008`, `9` `ISC004`, `5` `I001`, `2` `RUF059`). Note: N8 in Round-2 Phase 2 resolves `B008` and `ISC004`.
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |
