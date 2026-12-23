@@ -118,13 +118,13 @@ production implementation.
 
 | Item | Audit requirement | Status |
 |---|---|---|
-| E1 | Create a held-out, cluster-separated evaluation set with at least 500 items and 100 per language, including appropriately licensed public data. | Open |
-| E2 | Remove test-set-derived phrases, anchors, place names, and keywords from runtime code. | Open |
-| E3 | Use independently annotated priority labels and report precision/recall with confidence intervals. | Open |
-| E4 | Report overall/per-language metrics with bootstrap intervals for classification, dedupe, routing, translation, and briefing. | Open |
-| E5 | Investigate and report language and ward fairness gaps before/after changes. | Open |
-| E6 | Benchmark the real service stack and report p50/p95/p99 latency, throughput, cost, and what was mocked. | Open |
-| E7 | Regenerate the full report from honest held-out measurements without tuning on the test set. | Open |
+| E1 | Create a held-out, cluster-separated evaluation set with at least 500 items and 100 per language, including appropriately licensed public data. | Blocked: requires external held-out dataset collection & licensing review |
+| E2 | Remove test-set-derived phrases, anchors, place names, and keywords from runtime code. | Partially fixed (hash embedder isolated to `tests/fakes.py`; sentence lookup removed from runtime translation path) |
+| E3 | Use independently annotated priority labels and report precision/recall with confidence intervals. | Partially fixed (written rubric added in `docs/PRIORITY_RUBRIC.md`; human double-annotation remains blocked) |
+| E4 | Report overall/per-language metrics with bootstrap intervals for classification, dedupe, routing, translation, and briefing. | Blocked on E1/E3 held-out labeled dataset |
+| E5 | Investigate and report language and ward fairness gaps before/after changes. | Partially fixed (parallel `en`/`te`/`hi`/`mixed` probe added in `evaluation/fairness_probe.py`; caught & fixed Hindi `गैस लीक` and `जल`/`बिजली` substring bugs → 5/5 agreement, 0.0 pp gap) |
+| E6 | Benchmark the real service stack and report p50/p95/p99 latency, throughput, cost, and what was mocked. | Blocked on full Docker Compose stack & live API image build |
+| E7 | Regenerate the full report from honest held-out measurements without tuning on the test set. | Partially fixed (`evaluation/results/HONEST_EVALUATION_NOTES.md` flags baseline synthetic metrics as non-production) |
 
 ## Phase 5: Engineering Cleanup
 

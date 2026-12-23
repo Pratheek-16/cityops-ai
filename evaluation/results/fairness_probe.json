@@ -1,0 +1,70 @@
+{
+  "n_parallel_cases": 5,
+  "exact_cross_language_agreement": "5/5",
+  "p1_rates_pct": {
+    "en": 40.0,
+    "te": 40.0,
+    "hi": 40.0,
+    "mixed": 40.0
+  },
+  "max_p1_gap_pp": 0.0,
+  "flagged_gap_gt_5pp": false,
+  "cases": [
+    {
+      "case_id": "building_fire_trapped",
+      "category": "fire_emergency",
+      "priorities": {
+        "en": "P1",
+        "te": "P1",
+        "hi": "P1",
+        "mixed": "P1"
+      },
+      "all_languages_equal": true
+    },
+    {
+      "case_id": "gas_leak_market",
+      "category": "fire_emergency",
+      "priorities": {
+        "en": "P1",
+        "te": "P1",
+        "hi": "P1",
+        "mixed": "P1"
+      },
+      "all_languages_equal": true
+    },
+    {
+      "case_id": "live_wire_sparks",
+      "category": "electrical_power",
+      "priorities": {
+        "en": "P2",
+        "te": "P2",
+        "hi": "P2",
+        "mixed": "P2"
+      },
+      "all_languages_equal": true
+    },
+    {
+      "case_id": "water_main_burst",
+      "category": "water_sanitation",
+      "priorities": {
+        "en": "P2",
+        "te": "P2",
+        "hi": "P2",
+        "mixed": "P2"
+      },
+      "all_languages_equal": true
+    },
+    {
+      "case_id": "solid_waste_minor",
+      "category": "solid_waste",
+      "priorities": {
+        "en": "P4",
+        "te": "P4",
+        "hi": "P4",
+        "mixed": "P4"
+      },
+      "all_languages_equal": true
+    }
+  ],
+  "note": "Synthetic parallel consistency probe only (not a substitute for a 500+ held-out human-labeled evaluation dataset)."
+}

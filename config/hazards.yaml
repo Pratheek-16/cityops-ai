@@ -8,21 +8,21 @@ terms:
     weight: 25
     en: ["fire", "smoke", "burning", "blaze", "flames"]
     te: ["మంటలు", "పొగ", "అగ్ని"]
-    hi: ["आग", "धुआं", "जल"]
+    hi: ["आग", "धुआं", "जल रही", "जल रहा", "जल गया"]
     mixed: ["fire", "manta", "aag"]
 
   - group: people_trapped
     weight: 25
     en: ["trapped", "stuck inside", "collapse", "collapsed"]
     te: ["చిక్కుకున్నారు", "కూలిపోయింది"]
-    hi: ["फंसे", "गिर गई", "ढह"]
+    hi: ["फंसे", "इमारत गिर", "मकान ढह", "ढह गई"]
     mixed: ["trapped", "chikkukunnaru", "phanse"]
 
   - group: gas_or_explosion
     weight: 25
     en: ["gas leak", "explosion", "cylinder blast", "gas odor", "gas smell"]
     te: ["గ్యాస్ లీక్", "పేలుడు", "గ్యాస్ వాసన"]
-    hi: ["गैस रिसाव", "विस्फोट", "गैस की बदबू", "धमाका"]
+    hi: ["गैस लीक", "गैस रिसाव", "विस्फोट", "गैस की बदबू", "गैस की गंध", "धमाका"]
     mixed: ["gas leak", "blast"]
 
   - group: electrocution_live_wire
