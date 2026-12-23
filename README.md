@@ -71,14 +71,26 @@ python -m ruff check .
 Tests inject in-memory brokers, vector stores, caches, locks, and checkpoint savers. They do not
 replace a real Compose/Postgres/Qdrant/Kafka integration test.
 
+## What is real vs simulated / pending
+
+| Component | Status |
+|---|---|
+| LangGraph workflow (`StateGraph`, `interrupt()` / `Command(resume=...)`) | Real code; unit-tested with `InMemorySaver`; Postgres checkpointer requires live Postgres |
+| Redpanda/Kafka, worker, DLQ, Redis pub/sub & Qdrant | Real adapters implemented; unit tests inject in-memory fakes from `tests/fakes.py` |
+| API auth, RBAC, Department Officer scoping, CORS allowlist, rate limit, spam block | Implemented & regression-tested (`tests/test_phase3_security_regression.py`) |
+| Multilingual hazard priority scoring (`config/hazards.yaml`) | Real configurable lexicon; `5/5` agreement / `0.0 pp` P1 gap on [`fairness_probe.py`](evaluation/fairness_probe.py) |
+| Calibrated classifier & 500+ held-out evaluation | **Blocked** on independent human-labeled dataset (see [`docs/PRIORITY_RUBRIC.md`](docs/PRIORITY_RUBRIC.md) and [`HONEST_EVALUATION_NOTES.md`](evaluation/results/HONEST_EVALUATION_NOTES.md)) |
+| Full Docker Compose stack (`api`, `worker`, `frontend`, `prometheus`, `grafana`) | Config validates (`docker compose config`); API image build & live integration test pending |
+
 ## Current limitations
 
 - The included complaint corpus is synthetic and must not be presented as real city data.
 - The project has no independently human-labelled dataset, so it does not claim a calibrated
   production classifier or verified per-language accuracy. Priority remains rule-based; the
   experimental priority model is not used for production decisions.
+- Legacy metrics in `evaluation/baseline/` are circular/synthetic and not valid production claims.
 - Department assignment is advisory and event-based until separate department systems are
   integrated.
-- Dataset replacement is an administrative import, not a live channel connector.
+- Dataset replacement is an administrative import (now requiring `confirm=true`), not a live channel connector.
 - See [the audit tracker](docs/AUDIT.md) and [the assumptions](docs/ASSUMPTIONS.md) for verified
   behavior and remaining work.

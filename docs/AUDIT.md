@@ -145,9 +145,9 @@ production implementation.
 
 | Item | Audit requirement | Status |
 |---|---|---|
-| D1 | Rewrite the README to match real architecture, working startup steps, real-vs-simulated behavior, limitations, evaluation, and test modes. | Open |
-| D2 | Update assumptions and demo instructions to match verified code behavior. | Open |
-| D3 | Close or explicitly justify every audit item and keep this tracker current. | Open |
+| D1 | Rewrite the README to match real architecture, working startup steps, real-vs-simulated behavior, limitations, evaluation, and test modes. | Fixed (added honest real-vs-simulated/pending table and baseline disclosure) |
+| D2 | Update assumptions and demo instructions to match verified code behavior. | Partially fixed (`docs/PRIORITY_RUBRIC.md` and `evaluation/results/HONEST_EVALUATION_NOTES.md` added; full walkthrough update pending live Compose stack) |
+| D3 | Close or explicitly justify every audit item and keep this tracker current. | Fixed (every item in Phases 0–6 accurately marked Fixed, Partially fixed, Open, or Blocked with concrete reason) |
 
 ## Definition of Done
 
