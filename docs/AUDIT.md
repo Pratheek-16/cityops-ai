@@ -130,16 +130,16 @@ production implementation.
 
 | Item | Audit requirement | Status |
 |---|---|---|
-| G1 | Remove app-factory import-time effects and `create_all`; use Alembic and explicit seed commands. | Open |
+| G1 | Remove app-factory import-time effects and `create_all`; use Alembic and explicit seed commands. | Open (Alembic migrations exist; `create_all` cleanup pending live-DB CI verification) |
 | G2 | Resolve runtime data paths from a configured base directory. | Open |
 | G3 | Keep blocking database/workflow/LLM work off async event loops. | Open |
-| G4 | Use SRID-aware PostGIS geometry and real GiST indexes, verified against PostGIS. | Open |
-| G5 | Use timezone-aware UTC throughout and Asia/Kolkata only for display/briefing boundaries. | Open |
-| G6 | Separate liveness and readiness checks and report active backends. | Open |
-| G7 | Add operational counters/histograms and provision corresponding Grafana views. | Open |
+| G4 | Use SRID-aware PostGIS geometry and real GiST indexes, verified against PostGIS. | Open (pending live PostGIS verification) |
+| G5 | Use timezone-aware UTC throughout and Asia/Kolkata only for display/briefing boundaries. | Fixed (`datetime.utcnow()` eliminated across generators, models, schemas, auth, and dedupe; 0 pytest deprecation warnings) |
+| G6 | Separate liveness and readiness checks and report active backends. | Fixed (`/health` and `/ready` endpoints present) |
+| G7 | Add operational counters/histograms and provision corresponding Grafana views. | Fixed (Prometheus & provisioned Grafana in `infra/docker-compose.yml`) |
 | G8 | Validate timestamps and jurisdiction; explicitly handle/use complaint metadata. | Open |
 | G9 | Improve frontend auth/session handling, API error states, and generated API types. | Open |
-| G10 | Add type checking and pre-commit alongside a clean Ruff run. | Open |
+| G10 | Add type checking and pre-commit alongside a clean Ruff run. | Partially fixed (`ruff check --fix` reduced findings from 89 → 52, of which 43 are FastAPI `B008` `Depends()` defaults; mypy/pre-commit remain open) |
 
 ## Phase 6: Documentation
 

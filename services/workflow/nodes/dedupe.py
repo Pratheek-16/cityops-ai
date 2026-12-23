@@ -1,8 +1,8 @@
 """Workflow node 3: cross-language geospatial deduplication and incident clustering."""
 
-from datetime import datetime
-from typing import Any
 import uuid
+from datetime import UTC, datetime
+from typing import Any
 
 from services.common.embeddings import MultilingualEmbedder
 from services.common.vector_store import VectorStore
@@ -53,7 +53,7 @@ def dedupe_node(
     reported_at = (
         datetime.fromisoformat(reported_at_raw)
         if isinstance(reported_at_raw, str)
-        else (reported_at_raw or datetime.utcnow())
+        else (reported_at_raw or datetime.now(UTC).replace(tzinfo=None))
     )
 
     candidates = vector_store.search(COLLECTION_COMPLAINTS, vec, limit=15)

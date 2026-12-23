@@ -1,9 +1,9 @@
 """Generate traffic speed and water pressure sensor readings with anomalies."""
 
-from datetime import datetime, timedelta
 import json
-from pathlib import Path
 import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 
@@ -12,7 +12,7 @@ def generate_sensor_readings(
 ) -> list[dict[str, Any]]:
     """Generate synthetic traffic and water sensor readings."""
     rng = random.Random(seed)
-    now = datetime.utcnow()
+    now = datetime.now(UTC).replace(tzinfo=None)
     readings: list[dict[str, Any]] = []
 
     for i in range(count):

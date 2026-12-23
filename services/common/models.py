@@ -1,7 +1,11 @@
 """SQLAlchemy ORM models for CityOps AI with PostGIS support."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 
 from sqlalchemy import (
     JSON,
@@ -86,8 +90,8 @@ class Incident(Base):
     priority_reasons = Column(JSON, nullable=False, default=list)
     cited_policy = Column(JSON, nullable=True)
     sla_due_at = Column(DateTime, nullable=True)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+    updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
 
     tickets = relationship("Ticket", back_populates="incident")
 
@@ -122,8 +126,8 @@ class Ticket(Base):
     needs_human = Column(Boolean, nullable=False, default=False)
     human_decision = Column(String(32), nullable=True)
     audit_log = Column(JSON, nullable=False, default=list)
-    reported_at = Column(DateTime, nullable=False, default=datetime.utcnow)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    reported_at = Column(DateTime, nullable=False, default=_utc_now)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
 
     incident = relationship("Incident", back_populates="tickets")
 
@@ -142,7 +146,7 @@ class SensorEvent(Base):
     unit = Column(String(32), nullable=False)
     is_anomaly = Column(Boolean, nullable=False, default=False, index=True)
     anomaly_reason = Column(String(256), nullable=True)
-    recorded_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+    recorded_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
 
 
 class PolicyDocument(Base):
@@ -156,7 +160,7 @@ class PolicyDocument(Base):
     version = Column(String(16), nullable=False)
     language = Column(String(16), nullable=False, default="en")
     content = Column(Text, nullable=False)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
 
 
 class Briefing(Base):
@@ -169,7 +173,7 @@ class Briefing(Base):
     pdf_path = Column(String(256), nullable=True)
     fact_check_passed = Column(Boolean, nullable=False, default=False)
     metrics_snapshot = Column(JSON, nullable=False, default=dict)
-    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
 
 
 Index("ix_tickets_reported_at", Ticket.reported_at)

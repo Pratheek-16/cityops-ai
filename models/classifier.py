@@ -1,9 +1,9 @@
 """Lightweight multilingual complaint classifier (char + word n-gram TF-IDF + Softmax)."""
 
 import json
-from pathlib import Path
 import re
-from typing import Iterable
+from collections.abc import Iterable
+from pathlib import Path
 
 import numpy as np
 

@@ -1,9 +1,9 @@
 """Generate all sample datasets and seed them into the database idempotently."""
 
-from datetime import datetime, timedelta
 import json
-from pathlib import Path
 import uuid
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -132,7 +132,7 @@ def seed_database(
     translator = translator or Translator()
     retriever = retriever or HybridPolicyRetriever()
     retriever.index_policies(pol_data["policies"])
-    now = datetime.utcnow()
+    now = datetime.now(UTC).replace(tzinfo=None)
 
     # Build/reuse deterministic incidents per cluster_id so seeded data populates map & queues
     cluster_to_incident: dict[str, Incident] = {}

@@ -1,8 +1,8 @@
 """Rate limiting and spam detection guardrails for CityOps API."""
 
-from collections import deque
 import hashlib
 import time
+from collections import deque
 
 
 class SlidingWindowRateLimiter:
@@ -66,7 +66,7 @@ class SpamDetector:
     def is_spam(self, text: str, client_key: str = "global", now: float | None = None) -> bool:
         t = now if now is not None else time.monotonic()
         cutoff = t - self.window_seconds
-        digest = hashlib.sha256(f"{client_key}:{text.strip().lower()}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{client_key}:{text.strip().lower()}".encode()).hexdigest()
         if digest not in self._recent and len(self._recent) >= self.max_keys:
             self._evict_expired(cutoff)
         q = self._recent.setdefault(digest, deque())

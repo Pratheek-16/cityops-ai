@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-
 POLICIES: list[dict[str, Any]] = [
     {
         "policy_id": "POL-WAT-01",

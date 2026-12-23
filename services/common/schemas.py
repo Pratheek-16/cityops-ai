@@ -1,6 +1,10 @@
 """Pydantic schemas for CityOps AI messages, APIs, and domain entities."""
 
-from datetime import datetime
+from datetime import UTC, datetime
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 from enum import Enum
 from typing import Any
 from uuid import UUID, uuid4
@@ -48,7 +52,7 @@ class ComplaintCreate(BaseModel):
     longitude: float = Field(..., ge=-180.0, le=180.0)
     language_hint: LanguageCode | None = None
     is_synthetic: bool = False
-    reported_at: datetime = Field(default_factory=datetime.utcnow)
+    reported_at: datetime = Field(default_factory=_utc_now)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -70,7 +74,7 @@ class ComplaintNormalized(BaseModel):
     ward_name: str | None = None
     is_synthetic: bool = False
     reported_at: datetime
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=_utc_now)
 
 
 class SensorReading(BaseModel):
@@ -86,7 +90,7 @@ class SensorReading(BaseModel):
     unit: str
     is_anomaly: bool = False
     anomaly_reason: str | None = None
-    recorded_at: datetime = Field(default_factory=datetime.utcnow)
+    recorded_at: datetime = Field(default_factory=_utc_now)
 
 
 class PolicyCitation(BaseModel):

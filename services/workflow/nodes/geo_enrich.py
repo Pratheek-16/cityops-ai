@@ -1,7 +1,7 @@
 """Workflow node 2: geospatial enrichment (sensitive places, sensors, recent events)."""
 
-from datetime import UTC, datetime, timedelta
 import math
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy.orm import Session

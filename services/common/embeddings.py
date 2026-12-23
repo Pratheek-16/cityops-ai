@@ -1,6 +1,6 @@
 """Production multilingual embeddings backed by the configured BGE-M3 model."""
 
-from typing import Iterable
+from collections.abc import Iterable
 
 import numpy as np
 

@@ -1,11 +1,10 @@
 """Generate synthetic multilingual complaints + planted duplicates + prompt injections."""
 
-from datetime import datetime, timedelta
 import json
-from pathlib import Path
 import random
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
-
 
 TEMPLATES: list[dict[str, Any]] = [
     {
@@ -119,7 +118,7 @@ def generate_complaints(
 ) -> list[dict[str, Any]]:
     """Generate synthetic multilingual complaints with planted duplicates, bursts, and injections."""
     rng = random.Random(seed)
-    now = datetime.utcnow()
+    now = datetime.now(UTC).replace(tzinfo=None)
     records: list[dict[str, Any]] = []
 
     # 1. Planted cross-language duplicate clusters

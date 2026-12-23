@@ -51,7 +51,7 @@ class Translator:
         self.llm = llm or LLMAdapter()
 
     def _cache_key(self, text: str, lang: LanguageCode) -> str:
-        digest = hashlib.sha256(f"{lang.value}:{text}".encode("utf-8")).hexdigest()
+        digest = hashlib.sha256(f"{lang.value}:{text}".encode()).hexdigest()
         return f"cityops:translation:{lang.value}:{digest}"
 
     def translate(self, masked_text: str, lang: LanguageCode) -> tuple[str, bool]:

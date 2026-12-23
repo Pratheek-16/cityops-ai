@@ -4,7 +4,6 @@ import json
 from pathlib import Path
 from typing import Any
 
-
 BASE_LAT = 17.6800
 BASE_LON = 83.1800
 LAT_STEP = 0.040

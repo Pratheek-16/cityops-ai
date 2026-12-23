@@ -1,8 +1,8 @@
 """Evaluate rule-based priority vs. Gradient-Boosted ML model (headline: P1 recall)."""
 
 import json
-from pathlib import Path
 import random
+from pathlib import Path
 from typing import Any
 
 import numpy as np

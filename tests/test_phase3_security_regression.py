@@ -65,15 +65,16 @@ def test_s1_websocket_requires_token(tmp_path: Path) -> None:
 
 
 def test_s2_rate_limit_150_requests_spam_and_bounded_state(tmp_path: Path) -> None:
+    from langgraph.checkpoint.memory import InMemorySaver
+
     from services.api.main import create_app
     from tests.fakes import (
+        HashTestEmbedder,
         InMemoryAsyncRedis,
         InMemoryBroker,
         InMemoryVectorStore,
-        HashTestEmbedder,
         NoopDistributedLock,
     )
-    from langgraph.checkpoint.memory import InMemorySaver
 
     class RealSlidingAdapter:
         def __init__(self) -> None:

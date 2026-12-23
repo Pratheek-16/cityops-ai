@@ -1,8 +1,8 @@
 """Workflow node 6: transparent rule-based priority scoring with reasons."""
 
+import re
 from functools import lru_cache
 from pathlib import Path
-import re
 from typing import Any
 
 import yaml

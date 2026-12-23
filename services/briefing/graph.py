@@ -1,10 +1,10 @@
 """Fact-checker, HTML/PDF publisher, and Daily Briefing Graph."""
 
-from datetime import UTC, datetime
 import html
 import json
-from pathlib import Path
 import re
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 

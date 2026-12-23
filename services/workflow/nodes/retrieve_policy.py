@@ -2,10 +2,10 @@
 
 import json
 import math
-from pathlib import Path
 import re
-from typing import Any
 from datetime import date
+from pathlib import Path
+from typing import Any
 
 from services.common.embeddings import MultilingualEmbedder
 from services.common.vector_store import QdrantVectorStore, VectorStore
@@ -127,9 +127,7 @@ class HybridPolicyRetriever:
                 return False
             if pol.get("is_current") is False:
                 return False
-            if min_effective_date and eff < min_effective_date:
-                return False
-            return True
+            return not (min_effective_date and eff < min_effective_date)
 
         bm25_query = f"{query_original} {query_english}".strip()
         bm25 = self._bm25_scores(bm25_query) if mode != "vector_only" else {}
