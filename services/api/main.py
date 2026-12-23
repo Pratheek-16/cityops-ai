@@ -39,9 +39,12 @@ from services.api.auth import (
     LoginRequest,
     TokenResponse,
     create_access_token,
+    decode_token,
     get_current_user,
     require_roles,
+    validate_jwt_secret_for_env,
 )
+from services.api.security import SlidingWindowRateLimiter, SpamDetector
 from services.briefing.graph import run_briefing_graph
 from services.common.config import get_settings
 from services.common.database import get_session_factory
@@ -255,6 +258,7 @@ def create_app(
 ) -> FastAPI:
     """Create the API with production adapters or explicitly injected test adapters."""
     settings = get_settings()
+    validate_jwt_secret_for_env()
     db_url = database_url or settings.database_url
     app = FastAPI(
         title="CityOps AI API",
@@ -263,10 +267,15 @@ def create_app(
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=settings.cors_origin_list,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    spam_detector = SpamDetector(max_identical=5, window_seconds=60)
+    login_limiter = SlidingWindowRateLimiter(
+        max_requests=settings.login_rate_limit_per_minute,
+        window_seconds=60,
     )
 
     session_factory = get_session_factory(db_url)
@@ -568,16 +577,34 @@ def create_app(
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.post("/auth/login", response_model=TokenResponse)
-    def login(req: LoginRequest) -> TokenResponse:
+    def login(req: LoginRequest, request: Request) -> TokenResponse:
+        client_host = request.client.host if request.client else "unknown"
+        if not login_limiter.allow(client_host):
+            raise HTTPException(status_code=429, detail="Too many login attempts.")
+        if settings.app_env.lower() == "production":
+            raise HTTPException(
+                status_code=403,
+                detail="Demo login is disabled in production.",
+            )
         user = DEMO_USERS.get(req.email)
-        if not user or user["password"] != req.password:
+        if not user or not hmac.compare_digest(user["password"], req.password):
             raise HTTPException(status_code=401, detail="Invalid credentials")
-        token = create_access_token(req.email, user["role"])
-        return TokenResponse(access_token=token, role=user["role"], email=req.email)
+        dept = user.get("department")
+        token = create_access_token(req.email, user["role"], department=dept)
+        return TokenResponse(
+            access_token=token,
+            role=user["role"],
+            email=req.email,
+            department=dept,
+        )
 
     @app.get("/auth/me")
     def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        return {"email": user["sub"], "role": user["role"]}
+        return {
+            "email": user["sub"],
+            "role": user["role"],
+            "department": user.get("department"),
+        }
 
     @app.post("/complaints", status_code=202)
     async def submit_complaint(
@@ -591,6 +618,8 @@ def create_app(
             window_seconds=60,
         ):
             raise HTTPException(status_code=429, detail="Complaint submission rate limit exceeded.")
+        if spam_detector.is_spam(payload.text, client_key=client_host):
+            raise HTTPException(status_code=429, detail="Repeated spam complaint blocked.")
         result = complaint_ingestor.ingest(payload.model_dump(mode="json"))
         if result["status"] != "published":
             raise HTTPException(status_code=422, detail=result.get("error", "Invalid complaint."))
@@ -637,9 +666,15 @@ def create_app(
     async def replace_complaint_import(
         file: UploadFile = File(...),
         mapping_json: str = Form(...),
+        confirm: bool = Form(default=False),
         user: dict[str, Any] = Depends(require_roles("Admin")),
         db: Session = Depends(get_db),
     ) -> dict[str, Any]:
+        if not confirm:
+            raise HTTPException(
+                status_code=400,
+                detail="Destructive replace requires explicit confirm=true.",
+            )
         content = await file.read(MAX_UPLOAD_BYTES + 1)
         try:
             headers, rows = parse_upload(file.filename or "", content)
@@ -756,9 +791,13 @@ def create_app(
         language: str | None = None,
         hours: int | None = None,
         limit: int = Query(default=500, le=2000),
+        user: dict[str, Any] = Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
         q = db.query(Incident)
+        # S5: Department Officers only see their own department's incidents
+        if user.get("role") == "Department Officer" and user.get("department"):
+            q = q.filter(Incident.department == user["department"])
         if bbox:
             try:
                 parts = [float(x.strip()) for x in bbox.split(",")]
@@ -826,10 +865,21 @@ def create_app(
         ]
 
     @app.get("/incidents/{incident_id}")
-    def get_incident_detail(incident_id: str, db: Session = Depends(get_db)) -> dict[str, Any]:
+    def get_incident_detail(
+        incident_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
         inc = db.get(Incident, incident_id)
         if not inc:
             raise HTTPException(status_code=404, detail="Incident not found")
+        if (
+            user.get("role") == "Department Officer"
+            and user.get("department")
+            and inc.department != user["department"]
+        ):
+            raise HTTPException(status_code=403, detail="Forbidden for another department.")
+        can_see_raw = user.get("role") in ("Admin", "Operator")
         tickets = db.query(Ticket).filter(Ticket.incident_id == incident_id).all()
         sensors_list = (
             db.query(SensorEvent).filter(SensorEvent.ward_id == inc.ward_id).limit(10).all()
@@ -852,7 +902,7 @@ def create_app(
                 {
                     "ticket_id": t.ticket_id,
                     "source": t.source,
-                    "original_text": t.original_text,
+                    "original_text": t.original_text if can_see_raw else (t.masked_text or t.original_text),
                     "english_translation": t.english_translation,
                     "detected_language": t.detected_language,
                     "reported_at": t.reported_at.isoformat(),
@@ -879,9 +929,13 @@ def create_app(
         language: str | None = None,
         department: str | None = None,
         limit: int = 100,
+        user: dict[str, Any] = Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> list[dict[str, Any]]:
         q = db.query(Ticket)
+        if user.get("role") == "Department Officer" and user.get("department"):
+            q = q.filter(Ticket.department == user["department"])
+        can_see_raw = user.get("role") in ("Admin", "Operator")
         if language:
             q = q.filter(Ticket.detected_language == language)
         if department:
@@ -892,7 +946,7 @@ def create_app(
                 "ticket_id": r.ticket_id,
                 "incident_id": r.incident_id,
                 "source": r.source,
-                "original_text": r.original_text,
+                "original_text": r.original_text if can_see_raw else (r.masked_text or r.original_text),
                 "english_translation": r.english_translation,
                 "detected_language": r.detected_language,
                 "category": r.category,
@@ -906,7 +960,10 @@ def create_app(
         ]
 
     @app.get("/reviews")
-    def list_reviews(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    def list_reviews(
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
         seen: set[str] = set()
         items: list[dict[str, Any]] = []
         for p in workflow.checkpointer.list_pending():
@@ -1019,7 +1076,10 @@ def create_app(
         return {"ticket_id": ticket_id, "status": t.status, "by": user["sub"]}
 
     @app.get("/departments")
-    def list_departments(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    def list_departments(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
         depts = [
             "water_sanitation",
             "roads_transport",
@@ -1039,12 +1099,17 @@ def create_app(
         return out
 
     @app.get("/geo/wards")
-    def get_wards_geojson() -> dict[str, Any]:
+    def get_wards_geojson(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
         path = Path("data/geo/wards.geojson")
         return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
     @app.get("/geo/sensitive-places")
-    def get_sensitive_places(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    def get_sensitive_places(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
         return [
             {
                 "place_id": p.place_id,
@@ -1058,7 +1123,10 @@ def create_app(
         ]
 
     @app.get("/sensors")
-    def get_sensors(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    def get_sensors(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
         rows = db.query(SensorEvent).order_by(SensorEvent.recorded_at.desc()).limit(60).all()
         return [
             {
@@ -1079,7 +1147,10 @@ def create_app(
         ]
 
     @app.get("/briefings")
-    def list_briefings(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    def list_briefings(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
         rows = db.query(Briefing).order_by(Briefing.briefing_date.desc()).all()
         return [
             {
@@ -1107,6 +1178,7 @@ def create_app(
     def download_briefing(
         briefing_date: str,
         fmt: str = Query(default="html", pattern="^(html|pdf)$"),
+        user: dict[str, Any] = Depends(get_current_user),
         db: Session = Depends(get_db),
     ):
         b = db.query(Briefing).filter(Briefing.briefing_date == briefing_date).first()
@@ -1121,7 +1193,10 @@ def create_app(
         return FileResponse(target, filename=target.name)
 
     @app.get("/policies")
-    def list_policies(db: Session = Depends(get_db)) -> list[dict[str, Any]]:
+    def list_policies(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
         return [
             {
                 "policy_id": p.policy_id,
@@ -1167,7 +1242,9 @@ def create_app(
         return {"status": "reindexed", "policy_count": count}
 
     @app.get("/evaluation")
-    def get_evaluation_results() -> dict[str, Any]:
+    def get_evaluation_results(
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
         res_dir = Path("evaluation/results")
         out: dict[str, Any] = {}
         if res_dir.exists():
@@ -1177,6 +1254,15 @@ def create_app(
 
     @app.websocket("/ws/live")
     async def websocket_live(ws: WebSocket) -> None:
+        token = ws.query_params.get("token")
+        if not token:
+            await ws.close(code=1008, reason="Authentication required")
+            return
+        try:
+            decode_token(token)
+        except HTTPException:
+            await ws.close(code=1008, reason="Invalid or expired token")
+            return
         await ws_manager.connect(ws)
         try:
             while True:

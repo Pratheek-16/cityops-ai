@@ -135,7 +135,16 @@ def test_b19_briefing_missing_path_returns_404(tmp_path: Path) -> None:
     async def _run() -> None:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            resp = await client.get("/briefings/2026-12-20/download?fmt=html")
+            tok = (
+                await client.post(
+                    "/auth/login",
+                    json={"email": "viewer@cityops.local", "password": "viewer-dev-password"},
+                )
+            ).json()["access_token"]
+            resp = await client.get(
+                "/briefings/2026-12-20/download?fmt=html",
+                headers={"Authorization": f"Bearer {tok}"},
+            )
             assert resp.status_code == 404
 
     asyncio.run(_run())
@@ -313,18 +322,19 @@ def test_b18_b6_b7_api_validation_and_rejection(tmp_path: Path) -> None:
     async def _run() -> None:
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-            # B18: malformed bbox -> 400 (not 500)
-            bad = await client.get("/incidents?bbox=not,a,valid,box")
-            assert bad.status_code == 400
-            inv = await client.get("/incidents?bbox=78.60,17.50,78.40,17.30")
-            assert inv.status_code == 400
-
             op_tok = (
                 await client.post(
                     "/auth/login",
                     json={"email": "operator@cityops.local", "password": "operator-dev-password"},
                 )
             ).json()["access_token"]
+            op_headers = {"Authorization": f"Bearer {op_tok}"}
+
+            # B18: malformed bbox -> 400 (not 500)
+            bad = await client.get("/incidents?bbox=not,a,valid,box", headers=op_headers)
+            assert bad.status_code == 400
+            inv = await client.get("/incidents?bbox=78.60,17.50,78.40,17.30", headers=op_headers)
+            assert inv.status_code == 400
 
             await client.post(
                 "/complaints",
@@ -348,7 +358,7 @@ def test_b18_b6_b7_api_validation_and_rejection(tmp_path: Path) -> None:
             bad_dec = await client.post(
                 f"/reviews/{ticket_id}/decision",
                 json={"decision": "maybe"},
-                headers={"Authorization": f"Bearer {op_tok}"},
+                headers=op_headers,
             )
             assert bad_dec.status_code == 422
 
@@ -356,18 +366,18 @@ def test_b18_b6_b7_api_validation_and_rejection(tmp_path: Path) -> None:
             rej = await client.post(
                 f"/reviews/{ticket_id}/decision",
                 json={"decision": "rejected"},
-                headers={"Authorization": f"Bearer {op_tok}"},
+                headers=op_headers,
             )
             assert rej.status_code == 200
             assert rej.json()["status"] == "rejected"
-            inc_detail = (await client.get(f"/incidents/{incident_id}")).json()
+            inc_detail = (await client.get(f"/incidents/{incident_id}", headers=op_headers)).json()
             assert inc_detail["status"] != "resolved"
 
             # B6: double decision returns 409
             dup = await client.post(
                 f"/reviews/{ticket_id}/decision",
                 json={"decision": "approved"},
-                headers={"Authorization": f"Bearer {op_tok}"},
+                headers=op_headers,
             )
             assert dup.status_code == 409
 

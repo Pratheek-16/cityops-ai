@@ -62,6 +62,8 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
     rate_limit_per_minute: int = 120
+    login_rate_limit_per_minute: int = 20
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     # Observability
     langfuse_public_key: str = ""
@@ -72,6 +74,15 @@ class Settings(BaseSettings):
     def language_list(self) -> list[str]:
         """Return configured complaint languages as a list."""
         return [lang.strip() for lang in self.supported_languages.split(",") if lang.strip()]
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """Return configured CORS origins as a strict allowlist (never '*')."""
+        return [
+            origin.strip()
+            for origin in self.cors_origins.split(",")
+            if origin.strip() and origin.strip() != "*"
+        ]
 
 
 @lru_cache

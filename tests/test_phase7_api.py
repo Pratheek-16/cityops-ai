@@ -19,9 +19,6 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             assert (await client.get("/health")).status_code == 200
             assert (await client.get("/metrics")).status_code == 200
-            assert len((await client.get("/geo/wards")).json()["features"]) == 12
-            assert len((await client.get("/geo/sensitive-places")).json()) == 15
-            assert len((await client.get("/sensors")).json()) == 60
 
             viewer_tok = (
                 await client.post(
@@ -41,6 +38,10 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
                     json={"email": "admin@cityops.local", "password": "admin-dev-password"},
                 )
             ).json()["access_token"]
+            viewer_headers = {"Authorization": f"Bearer {viewer_tok}"}
+            assert len((await client.get("/geo/wards", headers=viewer_headers)).json()["features"]) == 12
+            assert len((await client.get("/geo/sensitive-places", headers=viewer_headers)).json()) == 15
+            assert len((await client.get("/sensors", headers=viewer_headers)).json()) == 60
 
             queued_resp = await client.post(
                 "/complaints",
@@ -77,11 +78,11 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
             assert retried.status_code == 200
             assert retried.json()["status"] == "duplicate_ignored"
 
-            bbox_res = await client.get("/incidents?bbox=78.40,17.30,78.60,17.50")
+            bbox_res = await client.get("/incidents?bbox=78.40,17.30,78.60,17.50", headers=viewer_headers)
             assert bbox_res.status_code == 200
             assert any(i["incident_id"] == incident_id for i in bbox_res.json())
 
-            detail = await client.get(f"/incidents/{incident_id}")
+            detail = await client.get(f"/incidents/{incident_id}", headers=viewer_headers)
             assert detail.status_code == 200
             assert len(detail.json()["reports"]) == 1
 
@@ -121,7 +122,11 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
             )
             assert b_res.status_code == 200
             b_date = b_res.json()["briefing_date"]
-            assert (await client.get(f"/briefings/{b_date}/download?fmt=html")).status_code == 200
-            assert (await client.get(f"/briefings/{b_date}/download?fmt=pdf")).status_code == 200
+            assert (
+                await client.get(f"/briefings/{b_date}/download?fmt=html", headers=viewer_headers)
+            ).status_code == 200
+            assert (
+                await client.get(f"/briefings/{b_date}/download?fmt=pdf", headers=viewer_headers)
+            ).status_code == 200
 
     asyncio.run(_run())

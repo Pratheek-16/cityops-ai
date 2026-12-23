@@ -117,7 +117,7 @@ def test_upload_replace_and_cross_channel_duplicate_suppression(tmp_path: Path) 
                 "/imports/complaints/replace",
                 headers=headers,
                 files={"file": ("invalid.csv", invalid_csv, "text/csv")},
-                data={"mapping_json": json.dumps(mapping)},
+                data={"mapping_json": json.dumps(mapping), "confirm": "true"},
             )
             assert invalid_import.status_code == 422
             session_factory = get_session_factory(database_url)
@@ -128,7 +128,7 @@ def test_upload_replace_and_cross_channel_duplicate_suppression(tmp_path: Path) 
                 "/imports/complaints/replace",
                 headers=headers,
                 files={"file": ("incoming.csv", csv_content, "text/csv")},
-                data={"mapping_json": json.dumps(mapping)},
+                data={"mapping_json": json.dumps(mapping), "confirm": "true"},
             )
             assert imported.status_code == 200, imported.text
             assert imported.json()["imported"] == 2
@@ -166,7 +166,7 @@ def test_upload_replace_and_cross_channel_duplicate_suppression(tmp_path: Path) 
                 "/imports/complaints/replace",
                 headers=headers,
                 files={"file": ("minimal.csv", minimal_csv, "text/csv")},
-                data={"mapping_json": json.dumps(minimal_map)},
+                data={"mapping_json": json.dumps(minimal_map), "confirm": "true"},
             )
             assert min_res.status_code == 200, min_res.text
             assert min_res.json()["imported"] == 1

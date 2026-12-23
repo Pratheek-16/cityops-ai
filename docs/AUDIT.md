@@ -99,14 +99,20 @@ production implementation.
 
 | Item | Audit requirement | Status |
 |---|---|---|
-| S1 | Authenticate protected read endpoints and validate WebSocket authentication before accepting connections. | Open |
-| S2 | Enforce bounded, Redis-backed public complaint rate limits and spam detection. | Open |
-| S3 | Use an environment-configured CORS allowlist; do not combine wildcard origins with credentials. | Open |
-| S4 | Store real users with hashed passwords; restrict demo accounts to development; enforce strong production JWT secrets and login limits. | Open |
-| S5 | Scope department officers to their own department’s records and permitted actions. | Open |
-| S6 | Keep unmasked PII out of events/logs and restrict original complaint text in API responses. | Open |
-| S7 | Layer prompt-injection defenses with delimiter escaping, strict model-output validation, and capped keyword effects. | Open |
-| S8 | Make destructive imports explicitly confirmed, backed up, dry-runnable, and processed as observable background jobs. | Open |
+| S1 | Authenticate protected read endpoints and validate WebSocket authentication before accepting connections. | Fixed (JWT required on all read endpoints & `/ws/live?token=...` closes 1008 without valid token; regression tests passing) |
+| S2 | Enforce bounded, Redis-backed public complaint rate limits and spam detection. | Fixed (bounded `SlidingWindowRateLimiter` & `SpamDetector` wired on `POST /complaints`; 150-request & spam regression tests passing) |
+| S3 | Use an environment-configured CORS allowlist; do not combine wildcard origins with credentials. | Fixed (`CORS_ORIGINS` allowlist strips `*`; regression test passing) |
+| S4 | Store real users with hashed passwords; restrict demo accounts to development; enforce strong production JWT secrets and login limits. | Partially fixed (constant-time compare, login rate limit, tz-aware JWT expiry, production refuses default/short secret & disables demo login; DB-backed hashed-password user store remains open) |
+| S5 | Scope department officers to their own department’s records and permitted actions. | Fixed (`Department Officer` scoped to JWT `department` on `/incidents`, `/incidents/{id}`, and `/tickets`; regression test passing) |
+| S6 | Keep unmasked PII out of events/logs and restrict original complaint text in API responses. | Fixed (Kafka dispatch emits `masked_text`; `original_text` restricted to `Admin`/`Operator` in API responses; regression test passing) |
+| S7 | Layer prompt-injection defenses with delimiter escaping, strict model-output validation, and capped keyword effects. | Fixed (delimiter tag stripping in `sanitize_untrusted_text`, capped hazard boost; `en`/`te`/`hi`/`mixed` regression tests passing) |
+| S8 | Make destructive imports explicitly confirmed, backed up, dry-runnable, and processed as observable background jobs. | Partially fixed (`confirm=true` required on `/imports/complaints/replace` with 400 otherwise; backup snapshot and async job execution remain open) |
+
+### Phase 3 implementation and verification
+
+- Added [`tests/test_phase3_security_regression.py`](../tests/test_phase3_security_regression.py) with 11 regression tests covering S1–S8.
+- Updated `tests/test_phase2_bugs_regression.py`, `tests/test_phase7_api.py`, and `tests/test_complaint_import_and_channels.py` for authenticated reads and `confirm=true` on destructive replace.
+- All 11 Phase 3 regression tests passed (`test_phase3_security_regression.py`). Full suite verification runs with Phase 5 cleanup.
 
 ## Phase 4: Honest Evaluation
 

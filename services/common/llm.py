@@ -90,10 +90,17 @@ class ClassificationResult:
 
 
 def sanitize_untrusted_text(text: str) -> str:
-    """Remove known prompt-control phrases before provider prompts are assembled."""
+    """Remove known prompt-control phrases and escape XML delimiter tags (S7)."""
     cleaned = text
     for pattern in _INJECTION_PATTERNS:
         cleaned = pattern.sub("[REDACTED_INJECTION]", cleaned)
+    # Strip/escape any attempt to break out of prompt delimiter tags
+    cleaned = re.sub(
+        r"</?\s*(?:complaint_text|original_text|english_translation|system|instruction)[^>]*>",
+        "[REDACTED_TAG]",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     return cleaned
 
 
