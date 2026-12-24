@@ -23,9 +23,20 @@ Qdrant, Redis, Langfuse, and the BGE-M3 embedding model.
    Compose runs the Alembic migration and reference-data seed jobs before starting the API. The
    seed job loads the Visakhapatnam reference geography, policies, and sensor readings. It does not
    load complaint records; upload a dataset or submit complaints to populate the ticket dashboard.
-4. Open the dashboard at <http://localhost:8080>. API docs are at
+4. Verify readiness (must return HTTP 200 with reference data loaded):
+
+   ```powershell
+   curl http://localhost:8000/ready
+   ```
+
+   Expected response:
+   ```json
+   {"status":"ready","database":"ok","reference_data":"wards=12,policies=12","redis":"ok","qdrant":"ok","kafka":"ok"}
+   ```
+
+5. Open the dashboard at <http://localhost:8080>. API docs are at
    <http://localhost:8000/docs>, and the local Langfuse UI is at <http://localhost:3001>.
-5. Stop the services with `docker compose -f infra/docker-compose.yml down`. This keeps named data
+6. Stop the services with `docker compose -f infra/docker-compose.yml down`. This keeps named data
    volumes. Do not add `-v` unless you intend to delete the stored database and vector data.
 
 The worker requires a working LLM provider to translate non-English complaints. If translation is

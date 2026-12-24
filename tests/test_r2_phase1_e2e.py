@@ -169,6 +169,7 @@ def test_r1_duplicate_that_escalates_priority_creates_review(tmp_path: Path) -> 
 def test_r2_dedupe_finds_nearby_duplicate_past_30_far_complaints() -> None:
     """R2 (C3): 30 similar complaints >2km away must NOT hide a real duplicate 100m away."""
     from datetime import UTC, datetime
+
     from services.workflow.nodes.dedupe import dedupe_node
     from tests.fakes import HashTestEmbedder, InMemoryVectorStore
 
@@ -228,12 +229,13 @@ def test_r2_dedupe_finds_nearby_duplicate_past_30_far_complaints() -> None:
 def test_r2_qdrant_filter_uses_numeric_epoch_and_bbox() -> None:
     """R2 (C3): Qdrant filter must use numeric reported_at_epoch and lat/lon ranges."""
     from unittest.mock import MagicMock
+
     from services.common.vector_store import QdrantVectorStore
 
     assert QdrantVectorStore._PAYLOAD_INDEXES.get("reported_at_epoch") in ("float", "integer")
     mock_client = MagicMock()
     mock_client.collection_exists.return_value = True
-    mock_client.search.return_value = []
+    mock_client.query_points.return_value = MagicMock(points=[])
     vs = QdrantVectorStore(vector_size=4, client=mock_client)
     vs.search(
         "complaints_embeddings",
@@ -245,8 +247,8 @@ def test_r2_qdrant_filter_uses_numeric_epoch_and_bbox() -> None:
             "reported_at_epoch": {"gte": 1000.0, "lte": 2000.0},
         },
     )
-    mock_client.search.assert_called_once()
-    qfilter = mock_client.search.call_args.kwargs["query_filter"]
+    mock_client.query_points.assert_called_once()
+    qfilter = mock_client.query_points.call_args.kwargs["query_filter"]
     keys = {cond.key for cond in qfilter.must}
     assert {"latitude", "longitude", "reported_at_epoch"} <= keys
 
@@ -254,6 +256,7 @@ def test_r2_qdrant_filter_uses_numeric_epoch_and_bbox() -> None:
 def test_r3_live_sensor_window_not_frozen_at_startup(tmp_path: Path) -> None:
     """R3 (B14): 3h-old anomaly must NOT boost priority; post-startup 10m anomaly MUST."""
     from datetime import UTC, datetime, timedelta
+
     from services.common.models import SensorEvent
 
     db_url = f"sqlite:///{tmp_path / 'r3.db'}"
@@ -383,6 +386,7 @@ def test_r4_reviews_no_raw_state_pii_leak_and_dept_scoped(tmp_path: Path) -> Non
 def test_r6_r7_restart_preserves_incident_and_double_decision_returns_409(tmp_path: Path) -> None:
     """R6/R7: rebuilt app reuses DB for duplicates; concurrent decisions yield one 200 and one 409."""
     from langgraph.checkpoint.memory import InMemorySaver
+
     from services.api.main import create_app
     from tests.fakes import (
         AllowAllRateLimiter,
@@ -400,7 +404,7 @@ def test_r6_r7_restart_preserves_incident_and_double_decision_returns_409(tmp_pa
     shared_broker = InMemoryBroker()
 
     # Bootstrap schema/seed via build_test_app first
-    app1, broker1 = build_test_app(database_url=db_url, seed_data_dir=tmp_path / "seed-r6")
+    build_test_app(database_url=db_url, seed_data_dir=tmp_path / "seed-r6")
     # Rebuild a brand-new app against the same DB + fresh workflow object (simulated restart)
     app_a = create_app(
         database_url=db_url,

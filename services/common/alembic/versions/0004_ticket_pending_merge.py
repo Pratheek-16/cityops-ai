@@ -1,7 +1,7 @@
 """Add pending_merge_of column to tickets for gray-zone duplicate review (R5/B9)."""
 
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0004_ticket_pending_merge"
 down_revision = "0003_ticket_ingestion_id"

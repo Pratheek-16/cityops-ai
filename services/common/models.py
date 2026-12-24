@@ -178,3 +178,4 @@ class Briefing(Base):
 
 
 Index("ix_tickets_reported_at", Ticket.reported_at)
+Index("ix_tickets_needs_human_decision", Ticket.needs_human, Ticket.human_decision)

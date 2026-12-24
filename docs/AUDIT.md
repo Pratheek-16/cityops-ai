@@ -157,7 +157,20 @@ production implementation.
 
 - Failing tests written first in [`tests/test_r2_phase1_e2e.py`](../tests/test_r2_phase1_e2e.py) (reproduced R1 returning 100 reviews, R2 missing nearby duplicate & missing `reported_at_epoch`, R3 stale/invisible post-startup sensor, R4 leaking `audit_log` & raw state).
 - After fixes: `python -m pytest -q` → **71 passed, 0 failed, 0 warnings**.
-- `python -m ruff check . --statistics` → **59 findings** (`43` FastAPI `B008`, `9` `ISC004`, `5` `I001`, `2` `RUF059`). Note: N8 in Round-2 Phase 2 resolves `B008` and `ISC004`.
+- `python -m ruff check . --statistics` → **59 findings** (resolved in Round-2 Phase 2 / N8).
+
+## Round-2 Phase 2: New Problems (N1–N8)
+
+| Item | Problem | Status |
+|---|---|---|
+| N1 | Qdrant client/server mismatch (`search` removed in `qdrant-client 1.20.1`) | Fixed (switched to `query_points()`, pinned `qdrant-client>=1.15.0,<1.22.0`, bumped Compose server to `qdrant/qdrant:v1.15.5`, added `hasattr` & mock test; live Qdrant verification pending) |
+| N2 | Dashboard WebSocket lacked `?token=` & absolute URL helper | Fixed (`buildWebSocketUrl()` in `frontend/src/api.ts`, reconnect backoff & disconnected state in `LiveOperationsPage.tsx`) |
+| N3 | README vs Compose `seed` profile mismatch | Fixed (reference seed runs by default as dependency of `api`, `/ready` returns 503 when `wards==0` or `policies==0`, README updated with `curl /ready` output; test passing) |
+| N4 | Legacy circular 100% metrics still in `evaluation/results/` & served by `/evaluation` | Fixed (archived legacy files to `evaluation/baseline/legacy/` with warning banner, `/evaluation` serves only `validity == "held_out"`, honest `EvaluationPage.tsx` empty state & `FULL_EVALUATION_REPORT.md` regenerated; test passing) |
+| N5 | Dockerfile layer ordering, root user, `.dockerignore`, proxy headers | Fixed (pyproject copied first, non-root `cityops` user, `--proxy-headers --forwarded-allow-ips=*`, `evaluation/results` kept in build context; full Docker build still pending) |
+| N6 | Kafka producer blocking flush, retry window, PII in DLQ | Fixed (`acks=all`, `enable.idempotence=True`, `linger.ms=20`, `poll(0)`, `max_attempts=3` with 30s timeout under `max.poll.interval.ms=300000`, `_safe_dlq_record` masks PII and omits `raw_payload`; test passing) |
+| N7 | `/reviews` performance with thousands of completed tickets | Fixed (composite index `ix_tickets_needs_human_decision` + migration `0005_ticket_review_index`; 5,000 completed + 20 pending test passing) |
+| N8 | Lint (`B008` FastAPI defaults, `ISC004`, `I001`, `RUF059`) & mypy config | Fixed (`ruff check .` passes with **0 errors**; `[tool.mypy]` configured in `pyproject.toml`) |
 
 ## Phase 6: Documentation
 

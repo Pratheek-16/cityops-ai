@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from typing import Any
 
 from pydantic import ValidationError
@@ -9,6 +10,9 @@ from pydantic import ValidationError
 from services.common.config import get_settings
 from services.common.events import EventPublisher
 from services.common.schemas import ComplaintCreate
+from services.normalizer.pii import mask_pii
+
+logger = logging.getLogger(__name__)
 
 
 class KafkaEventPublisher:
@@ -19,25 +23,35 @@ class KafkaEventPublisher:
         if producer is None:
             from confluent_kafka import Producer
 
-            producer = Producer({"bootstrap.servers": settings.kafka_bootstrap_servers})
+            producer = Producer(
+                {
+                    "bootstrap.servers": settings.kafka_bootstrap_servers,
+                    "acks": "all",
+                    "enable.idempotence": True,
+                    "linger.ms": 20,
+                    "retries": 5,
+                }
+            )
         self.producer = producer
+        self._delivery_errors: list[str] = []
+
+    def _on_delivery(self, error: Any, message: Any) -> None:
+        if error is not None:
+            msg = f"Kafka delivery failed for topic {message.topic()!r}: {error}"
+            logger.error(msg)
+            self._delivery_errors.append(msg)
 
     def publish(self, topic: str, payload: dict[str, Any]) -> None:
-        delivery_errors: list[str] = []
-
-        def delivered(error: Any, message: Any) -> None:
-            if error is not None:
-                delivery_errors.append(str(error))
-
         self.producer.produce(
             topic,
             json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            callback=delivered,
+            callback=self._on_delivery,
         )
-        if self.producer.flush(10.0):
-            raise TimeoutError(f"Kafka delivery timed out for topic {topic!r}.")
-        if delivery_errors:
-            raise RuntimeError(f"Kafka delivery failed for topic {topic!r}.")
+        # Non-blocking callback servicing; full flush happens on shutdown (N6)
+        self.producer.poll(0)
+        if self._delivery_errors:
+            err = self._delivery_errors.pop(0)
+            raise RuntimeError(err)
 
     def close(self) -> None:
         if self.producer.flush(10.0):
@@ -55,9 +69,14 @@ class ComplaintIngestor:
         try:
             complaint = ComplaintCreate.model_validate(raw_payload)
         except ValidationError as exc:
+            raw_text = str(raw_payload.get("text", ""))
             self.publisher.publish(
                 self.settings.kafka_topic_dlq,
-                {"error": str(exc), "raw_payload": raw_payload},
+                {
+                    "error_type": "ValidationError",
+                    "attempts": 0,
+                    "masked_text": mask_pii(raw_text) if raw_text else "",
+                },
             )
             return {"status": "dlq", "error": str(exc)}
 

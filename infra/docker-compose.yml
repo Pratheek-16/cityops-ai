@@ -55,7 +55,7 @@ services:
     restart: unless-stopped
 
   qdrant:
-    image: qdrant/qdrant:v1.9.3
+    image: qdrant/qdrant:v1.15.5
     ports:
       - "127.0.0.1:6333:6333"
       - "127.0.0.1:6334:6334"
@@ -135,7 +135,6 @@ services:
     restart: "no"
 
   seed:
-    profiles: ["seed"]
     build:
       context: ..
       dockerfile: Dockerfile
@@ -159,7 +158,7 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
-    command: ["uvicorn", "services.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    command: ["uvicorn", "services.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
     environment:
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -187,6 +186,8 @@ services:
       - "127.0.0.1:8000:8000"
     depends_on:
       migrate:
+        condition: service_completed_successfully
+      seed:
         condition: service_completed_successfully
       redis:
         condition: service_healthy

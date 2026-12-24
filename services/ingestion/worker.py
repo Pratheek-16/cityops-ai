@@ -11,8 +11,36 @@ import httpx
 from services.common.config import get_settings
 from services.common.events import EventPublisher
 from services.ingestion.kafka_client import KafkaEventPublisher
+from services.normalizer.pii import mask_pii
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_dlq_record(
+    *,
+    error_type: str,
+    attempts: int,
+    payload: dict[str, Any] | None = None,
+    raw_text: str = "",
+) -> dict[str, Any]:
+    """Build a PII-safe DLQ record (N6): never store raw unmasked complaint text."""
+    ingestion_id: str | None = None
+    candidate_text = raw_text
+    if isinstance(payload, dict):
+        mid = payload.get("message_id")
+        if isinstance(mid, str):
+            ingestion_id = mid
+        comp = payload.get("complaint")
+        if isinstance(comp, dict) and isinstance(comp.get("text"), str):
+            candidate_text = comp["text"]
+        elif isinstance(payload.get("text"), str):
+            candidate_text = payload["text"]
+    return {
+        "ingestion_id": ingestion_id,
+        "masked_text": mask_pii(candidate_text) if candidate_text else "",
+        "error_type": error_type,
+        "attempts": attempts,
+    }
 
 
 class ComplaintWorker:
@@ -25,7 +53,7 @@ class ComplaintWorker:
         handler: Callable[[dict[str, Any]], None],
         *,
         dlq_topic: str,
-        max_attempts: int = 5,
+        max_attempts: int = 3,
         retry_delay_seconds: float = 1.0,
     ) -> None:
         if max_attempts < 1:
@@ -50,11 +78,11 @@ class ComplaintWorker:
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             self.dlq_publisher.publish(
                 self.dlq_topic,
-                {
-                    "error_type": type(exc).__name__,
-                    "attempts": 0,
-                    "raw_payload": raw_value.decode("utf-8", errors="replace"),
-                },
+                _safe_dlq_record(
+                    error_type=type(exc).__name__,
+                    attempts=0,
+                    raw_text=raw_value.decode("utf-8", errors="replace"),
+                ),
             )
             self.consumer.commit(message=message, asynchronous=False)
             return True
@@ -71,11 +99,11 @@ class ComplaintWorker:
 
         self.dlq_publisher.publish(
             self.dlq_topic,
-            {
-                "error_type": type(last_error).__name__ if last_error else "UnknownError",
-                "attempts": self.max_attempts,
-                "raw_payload": payload,
-            },
+            _safe_dlq_record(
+                error_type=type(last_error).__name__ if last_error else "UnknownError",
+                attempts=self.max_attempts,
+                payload=payload,
+            ),
         )
         self.consumer.commit(message=message, asynchronous=False)
         logger.error(
@@ -98,12 +126,14 @@ def build_worker() -> ComplaintWorker:
     if not settings.internal_worker_token:
         raise RuntimeError("INTERNAL_WORKER_TOKEN must be configured for the complaint worker.")
 
+    # N6: 3 attempts * 30s HTTP timeout + backoff stays well under max.poll.interval.ms (300s)
     consumer = Consumer(
         {
             "bootstrap.servers": settings.kafka_bootstrap_servers,
             "group.id": "cityops-complaint-workers",
             "enable.auto.commit": False,
             "auto.offset.reset": "earliest",
+            "max.poll.interval.ms": 300000,
         }
     )
     consumer.subscribe([settings.kafka_topic_complaints_raw])
@@ -119,7 +149,7 @@ def build_worker() -> ComplaintWorker:
             f"{settings.api_internal_url.rstrip('/')}/internal/complaints/process",
             headers={"X-CityOps-Worker-Token": settings.internal_worker_token},
             json=complaint_payload,
-            timeout=60.0,
+            timeout=30.0,
         )
         response.raise_for_status()
 
@@ -128,4 +158,5 @@ def build_worker() -> ComplaintWorker:
         producer,
         process,
         dlq_topic=settings.kafka_topic_dlq,
+        max_attempts=3,
     )

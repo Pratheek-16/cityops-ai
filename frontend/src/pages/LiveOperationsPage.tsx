@@ -10,7 +10,7 @@ import {
   Radio,
   ShieldAlert,
 } from "lucide-react";
-import { apiFetch, WS_URL } from "../api";
+import { apiFetch, buildWebSocketUrl, getToken } from "../api";
 import { OperationsMap } from "../components/OperationsMap";
 import type { Incident, SensitivePlace, SensorReading } from "../types";
 
@@ -70,18 +70,47 @@ export function LiveOperationsPage() {
 
   useEffect(() => {
     let ws: WebSocket | null = null;
-    try {
-      ws = new WebSocket(WS_URL);
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onmessage = (ev) => {
-        setLiveEvents((prev) => [ev.data, ...prev].slice(0, 8));
-        loadIncidents().catch(() => {});
-      };
-    } catch {
-      setWsConnected(false);
-    }
-    return () => ws?.close();
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let cancelled = false;
+    let attempt = 0;
+
+    const connect = () => {
+      if (cancelled) return;
+      const token = getToken();
+      if (!token) {
+        setWsConnected(false);
+        return;
+      }
+      try {
+        ws = new WebSocket(buildWebSocketUrl(token));
+        ws.onopen = () => {
+          attempt = 0;
+          setWsConnected(true);
+        };
+        ws.onclose = () => {
+          setWsConnected(false);
+          if (!cancelled) {
+            const delay = Math.min(30_000, 1000 * 2 ** attempt);
+            attempt += 1;
+            reconnectTimer = setTimeout(connect, delay);
+          }
+        };
+        ws.onerror = () => setWsConnected(false);
+        ws.onmessage = (ev) => {
+          setLiveEvents((prev) => [ev.data, ...prev].slice(0, 8));
+          loadIncidents().catch(() => {});
+        };
+      } catch {
+        setWsConnected(false);
+      }
+    };
+
+    connect();
+    return () => {
+      cancelled = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      ws?.close();
+    };
   }, [loadIncidents]);
 
   const p1Count = incidents.filter((i) => i.priority === "P1").length;

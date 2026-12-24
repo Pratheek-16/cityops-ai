@@ -38,9 +38,9 @@ def test_qdrant_search_initializes_empty_collection() -> None:
         def create_payload_index(self, **kwargs) -> None:
             return None
 
-        def search(self, collection_name: str, **kwargs):
+        def query_points(self, collection_name: str, **kwargs):
             assert collection_name in self.collections
-            return []
+            return type("Resp", (), {"points": []})()
 
     client = Client()
     store = QdrantVectorStore(vector_size=3, client=client)

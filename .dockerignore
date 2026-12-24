@@ -6,6 +6,6 @@
 __pycache__
 *.py[cod]
 *.db
-evaluation
+evaluation/baseline
 frontend
 tests

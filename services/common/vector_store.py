@@ -108,13 +108,14 @@ class QdrantVectorStore:
                 else:
                     must.append(FieldCondition(key=key, match=MatchValue(value=value)))
             query_filter = Filter(must=must)
-        hits = self.client.search(
+        response = self.client.query_points(
             collection_name=collection,
-            query_vector=query_vector,
+            query=query_vector,
             query_filter=query_filter,
             limit=limit,
             with_payload=True,
         )
+        hits = response.points if hasattr(response, "points") else response
         return [
             {
                 "id": (hit.payload or {}).get("_point_id", str(hit.id)),

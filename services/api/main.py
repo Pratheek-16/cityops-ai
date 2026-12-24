@@ -57,6 +57,7 @@ from services.common.models import (
     SensitivePlace,
     SensorEvent,
     Ticket,
+    Ward,
 )
 from services.common.redis_services import RedisLock, RedisRateLimiter
 from services.common.schemas import ComplaintCreate
@@ -536,6 +537,8 @@ def create_app(
         try:
             with session_factory() as db:
                 db.execute(text("SELECT 1"))
+                ward_count = db.query(Ward).count()
+                policy_count = db.query(PolicyDocument).count()
             await redis_async_client.ping()
             if hasattr(vector_store, "client"):
                 vector_store.client.get_collections()
@@ -547,9 +550,17 @@ def create_app(
             raise HTTPException(
                 status_code=503, detail="A required service dependency is unavailable."
             ) from exc
+        if ward_count == 0 or policy_count == 0:
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    f"Reference seed missing: wards={ward_count}, policies={policy_count}."
+                ),
+            )
         return {
             "status": "ready",
             "database": "ok",
+            "reference_data": f"wards={ward_count},policies={policy_count}",
             "redis": "ok",
             "qdrant": "ok" if hasattr(vector_store, "client") else "injected",
             "kafka": "ok" if getattr(broker, "producer", None) is not None else "injected",
@@ -1281,11 +1292,14 @@ def create_app(
     def get_evaluation_results(
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        # N4: Serve only evaluation artifacts explicitly marked validity == "held_out".
         res_dir = Path("evaluation/results")
         out: dict[str, Any] = {}
         if res_dir.exists():
             for f in sorted(res_dir.glob("*.json")):
-                out[f.stem] = json.loads(f.read_text(encoding="utf-8"))
+                payload = json.loads(f.read_text(encoding="utf-8"))
+                if isinstance(payload, dict) and payload.get("validity") == "held_out":
+                    out[f.stem] = payload
         return out
 
     @app.websocket("/ws/live")
