@@ -185,6 +185,13 @@ production implementation.
 | S4 | Database-backed users with Argon2 hashes. | Fixed (`User` model + `0007_users_table.py` + Argon2id `hash_password`/`verify_password` wired into `/auth/login`; demo fallback restricted to non-production; test passing) |
 | S8 | Destructive import runs as background job with snapshot backup and dry run. | Partially fixed (`confirm=true` enforced; background job/snapshot backup remains open) |
 
+## Round-2 Phase 4: Real-Stack GitHub Actions CI
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| CI-1 | Add `ruff check .` to the unit-test CI job | Complete (`.github/workflows/ci.yml`) |
+| CI-2 | Add real-stack `integration` job with PostGIS, Redis, Qdrant `v1.15.5`, and Redpanda service containers | Complete (YAML added & validated; live run pending GitHub push) |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |
