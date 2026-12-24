@@ -1,6 +1,7 @@
 """Shared configuration and settings for CityOps AI."""
 
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,6 +17,7 @@ class Settings(BaseSettings):
 
     app_env: str = "development"
     log_level: str = "INFO"
+    base_dir: str = ""
     supported_languages: str = "en,te,hi,mixed"
 
     # LLM
@@ -73,6 +75,13 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_host: str = "http://localhost:3001"
+
+    @property
+    def resolved_base_dir(self) -> Path:
+        """Return configured BASE_DIR or the repository root (G2)."""
+        if self.base_dir:
+            return Path(self.base_dir).resolve()
+        return Path(__file__).resolve().parents[2]
 
     @property
     def language_list(self) -> list[str]:

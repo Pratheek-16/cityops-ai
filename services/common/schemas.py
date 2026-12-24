@@ -1,15 +1,15 @@
 """Pydantic schemas for CityOps AI messages, APIs, and domain entities."""
 
-from datetime import UTC, datetime
-
-
-def _utc_now() -> datetime:
-    return datetime.now(UTC).replace(tzinfo=None)
+from datetime import UTC, datetime, timedelta
 from enum import Enum
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class LanguageCode(str, Enum):
@@ -54,6 +54,18 @@ class ComplaintCreate(BaseModel):
     is_synthetic: bool = False
     reported_at: datetime = Field(default_factory=_utc_now)
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("reported_at")
+    @classmethod
+    def _validate_reported_at(cls, value: datetime) -> datetime:
+        """Reject timestamps far in the future or implausibly far in the past (G8)."""
+        now = datetime.now(UTC)
+        ref = value.astimezone(UTC) if value.tzinfo is not None else value.replace(tzinfo=UTC)
+        if ref > now + timedelta(days=1):
+            raise ValueError("reported_at cannot be more than 1 day in the future.")
+        if ref < now - timedelta(days=3650):
+            raise ValueError("reported_at cannot be more than 10 years in the past.")
+        return value
 
 
 class ComplaintNormalized(BaseModel):

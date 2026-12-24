@@ -43,6 +43,7 @@ from services.api.auth import (
     get_current_user,
     require_roles,
     validate_jwt_secret_for_env,
+    verify_password,
 )
 from services.api.security import SlidingWindowRateLimiter, SpamDetector
 from services.briefing.graph import run_briefing_graph
@@ -57,6 +58,7 @@ from services.common.models import (
     SensitivePlace,
     SensorEvent,
     Ticket,
+    User,
     Ward,
 )
 from services.common.redis_services import RedisLock, RedisRateLimiter
@@ -571,10 +573,27 @@ def create_app(
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     @app.post("/auth/login", response_model=TokenResponse)
-    def login(req: LoginRequest, request: Request) -> TokenResponse:
+    def login(
+        req: LoginRequest,
+        request: Request,
+        db: Session = Depends(get_db),
+    ) -> TokenResponse:
         client_host = request.client.host if request.client else "unknown"
         if not login_limiter.allow(client_host):
             raise HTTPException(status_code=429, detail="Too many login attempts.")
+        db_user = db.get(User, req.email)
+        if db_user is not None:
+            if not db_user.is_active or not verify_password(req.password, db_user.password_hash):
+                raise HTTPException(status_code=401, detail="Invalid credentials")
+            token = create_access_token(
+                db_user.email, db_user.role, department=db_user.department
+            )
+            return TokenResponse(
+                access_token=token,
+                role=db_user.role,
+                email=db_user.email,
+                department=db_user.department,
+            )
         if settings.app_env.lower() == "production":
             raise HTTPException(
                 status_code=403,

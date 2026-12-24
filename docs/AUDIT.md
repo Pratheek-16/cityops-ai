@@ -172,6 +172,19 @@ production implementation.
 | N7 | `/reviews` performance with thousands of completed tickets | Fixed (composite index `ix_tickets_needs_human_decision` + migration `0005_ticket_review_index`; 5,000 completed + 20 pending test passing) |
 | N8 | Lint (`B008` FastAPI defaults, `ISC004`, `I001`, `RUF059`) & mypy config | Fixed (`ruff check .` passes with **0 errors**; `[tool.mypy]` configured in `pyproject.toml`) |
 
+## Round-2 Phase 3: Remaining Audit Items
+
+| Item | Audit requirement | Status |
+|---|---|---|
+| G1 | Remove app-factory import-time effects and `create_all`; use Alembic only. | Partially fixed (no import-time `app = create_app()` in `services/api/main.py`; `create_all` remains in test bootstrap only) |
+| G2 | Resolve runtime data paths from a configured `BASE_DIR`. | Fixed (`base_dir` + `resolved_base_dir` in `services/common/config.py`; test passing) |
+| G3 | Keep blocking DB/LLM/embedding work off async event loops. | Open (deferred to follow-up refactor) |
+| G4 | SRID-aware PostGIS geometry and real GiST indexes via Alembic. | Implemented (`0006_postgis_gist_indexes.py` creates GiST indexes on PostgreSQL; live PostGIS verification pending Phase 4 CI) |
+| G8 | Validate `reported_at` and flag coordinates outside wards. | Partially fixed (`ComplaintCreate` rejects `reported_at` >1d future or >10y past; test passing; outside-jurisdiction flag remains open) |
+| B15 | Cross-channel duplicate receipts become linked corroborating tickets. | Open (deferred) |
+| S4 | Database-backed users with Argon2 hashes. | Fixed (`User` model + `0007_users_table.py` + Argon2id `hash_password`/`verify_password` wired into `/auth/login`; demo fallback restricted to non-production; test passing) |
+| S8 | Destructive import runs as background job with snapshot backup and dry run. | Partially fixed (`confirm=true` enforced; background job/snapshot backup remains open) |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |

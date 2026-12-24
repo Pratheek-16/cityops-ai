@@ -4,11 +4,28 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import jwt
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
 from services.common.config import get_settings
+
+_HASHER = PasswordHasher()
+
+
+def hash_password(password: str) -> str:
+    """Hash a plaintext password using Argon2id (S4)."""
+    return _HASHER.hash(password)
+
+
+def verify_password(password: str, password_hash: str) -> bool:
+    """Verify a plaintext password against an Argon2 hash (S4)."""
+    try:
+        return _HASHER.verify(password_hash, password)
+    except VerifyMismatchError:
+        return False
 
 ROLES = ("Admin", "Operator", "Department Officer", "Viewer")
 DEFAULT_INSECURE_SECRET = "change-me-in-production-super-secret-key"

@@ -177,5 +177,18 @@ class Briefing(Base):
     created_at = Column(DateTime, nullable=False, default=_utc_now)
 
 
+class User(Base):
+    """Database-backed user account with Argon2 password hash (S4)."""
+
+    __tablename__ = "users"
+
+    email = Column(String(255), primary_key=True)
+    role = Column(String(64), nullable=False)
+    department = Column(String(64), nullable=True)
+    password_hash = Column(String(512), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+
+
 Index("ix_tickets_reported_at", Ticket.reported_at)
 Index("ix_tickets_needs_human_decision", Ticket.needs_human, Ticket.human_decision)
