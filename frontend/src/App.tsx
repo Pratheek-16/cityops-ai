@@ -17,6 +17,7 @@ import {
 import { apiFetch, getAuthMeta, getToken, setAuth } from "./api";
 import { AdminPage } from "./pages/AdminPage";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
+import { CitizenPortalPage } from "./pages/CitizenPortalPage";
 import { DailyBriefingPage } from "./pages/DailyBriefingPage";
 import { DataImportPage } from "./pages/DataImportPage";
 import { DepartmentViewPage } from "./pages/DepartmentViewPage";
@@ -27,14 +28,19 @@ import { ReviewQueuePage } from "./pages/ReviewQueuePage";
 import { SignInOverviewPage } from "./pages/SignInOverviewPage";
 
 const NAV = [
-  { to: "/live-ops", label: "Live Ops", icon: MapIcon },
-  { to: "/reviews", label: "Review Queue", icon: ClipboardCheck },
-  { to: "/departments", label: "Departments", icon: Building2 },
-  { to: "/briefings", label: "Daily Briefings", icon: FileText },
-  { to: "/analytics", label: "Analytics", icon: BarChart3 },
-  { to: "/evaluation", label: "Eval & Traces", icon: FlaskConical },
-  { to: "/admin", label: "Admin", icon: Shield },
-  { to: "/import", label: "Import Data", icon: Upload },
+  { to: "/live-ops", label: "Live Ops", icon: MapIcon, roles: null as string[] | null },
+  {
+    to: "/reviews",
+    label: "Review Queue",
+    icon: ClipboardCheck,
+    roles: ["Admin", "Operator", "Department Officer"],
+  },
+  { to: "/departments", label: "Departments", icon: Building2, roles: null },
+  { to: "/briefings", label: "Daily Briefings", icon: FileText, roles: null },
+  { to: "/analytics", label: "Analytics", icon: BarChart3, roles: null },
+  { to: "/evaluation", label: "Eval & Traces", icon: FlaskConical, roles: null },
+  { to: "/admin", label: "Admin", icon: Shield, roles: ["Admin"] },
+  { to: "/import", label: "Import Data", icon: Upload, roles: ["Admin"] },
 ];
 
 const SHOW_DEMO_HINT = import.meta.env.VITE_SHOW_DEMO_HINT === "true";
@@ -180,11 +186,19 @@ function AppShell() {
     refreshAuth();
   };
 
+  const visibleNav = NAV.filter(
+    (n) => !n.roles || (auth.signedIn && n.roles.includes(auth.role)),
+  );
   const activeNav = NAV.find((n) => location.pathname.startsWith(n.to));
 
   // Render full-screen editorial landing / sign-in overview on "/"
   if (location.pathname === "/") {
     return <SignInOverviewPage onAuthChange={refreshAuth} />;
+  }
+
+  // Render standalone Citizen Portal without staff sidebar
+  if (location.pathname === "/portal") {
+    return <CitizenPortalPage />;
   }
 
   return (
@@ -230,7 +244,7 @@ function AppShell() {
           </div>
 
           <nav aria-label="Primary navigation" className="p-4 flex flex-col gap-1 overflow-y-auto">
-            {NAV.map((n) => {
+            {visibleNav.map((n) => {
               const Icon = n.icon;
               const active =
                 n.to === "/" ? location.pathname === "/" : location.pathname.startsWith(n.to);

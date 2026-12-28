@@ -231,6 +231,7 @@ def _normalize_channel(value: str | None) -> str:
         "online": "web",
         "online_form": "web",
         "web_form": "web",
+        "web_portal": "web",
         "web_online_form": "web",
         "online_review": "online_review",
         "online_reviews": "online_review",
@@ -461,6 +462,13 @@ def create_app(
                     similarity=similarity,
                     distance_m=distance,
                 )
+                _link_citizen_complaint(
+                    db,
+                    ingestion_id=norm.ingestion_id,
+                    ticket_id=original.ticket_id,
+                    incident_id=original.incident_id,
+                    department=original.department,
+                )
                 result = {
                     "type": "duplicate_ignored",
                     "status": "duplicate_ignored",
@@ -557,6 +565,13 @@ def create_app(
             )
             db.add(ticket)
             db.flush()
+            _link_citizen_complaint(
+                db,
+                ingestion_id=norm.ingestion_id,
+                ticket_id=ticket.ticket_id,
+                incident_id=inc_id,
+                department=ticket.department,
+            )
 
             event = {
                 "type": "complaint_processed",
@@ -1106,17 +1121,44 @@ def create_app(
             inc.closed_at = now
         if to_status == "reopened":
             inc.reopened_count = int(inc.reopened_count or 0) + 1
-        db.add(
-            IncidentEvent(
-                incident_id=inc.incident_id,
-                event_type=event_type,
-                actor=actor,
-                from_status=from_status,
-                to_status=to_status,
-                note=note,
-                created_at=now,
-            )
+        evt = IncidentEvent(
+            incident_id=inc.incident_id,
+            event_type=event_type,
+            actor=actor,
+            from_status=from_status,
+            to_status=to_status,
+            note=note,
+            created_at=now,
         )
+        db.add(evt)
+        db.flush()
+        # Notify citizens linked to any ticket in this incident (idempotent via source_event_id)
+        linked_rows = (
+            db.query(CitizenComplaint, Ticket)
+            .join(Ticket, Ticket.ticket_id == CitizenComplaint.ticket_id)
+            .filter(Ticket.incident_id == inc.incident_id)
+            .all()
+        )
+        seen_citizens: set[str] = set()
+        for cc, linked_ticket in linked_rows:
+            if cc.citizen_id in seen_citizens:
+                continue
+            seen_citizens.add(cc.citizen_id)
+            db.add(
+                CitizenNotification(
+                    citizen_id=cc.citizen_id,
+                    ticket_id=linked_ticket.ticket_id,
+                    incident_id=inc.incident_id,
+                    source_event_id=f"incident:{inc.incident_id}:{evt.id}:{cc.citizen_id}",
+                    type=event_type,
+                    params={
+                        "tracking_code": cc.tracking_code,
+                        "status": to_status,
+                        "stage": _citizen_stage(to_status),
+                        "note": note,
+                    },
+                )
+            )
         return {
             "incident_id": inc.incident_id,
             "from_status": from_status,
@@ -2064,6 +2106,127 @@ def create_app(
             "created_at": cc.created_at.isoformat(),
         }
 
+    def _citizen_stage(incident_status: str | None) -> str:
+        mapping = {
+            "open": "Received",
+            "new": "Received",
+            "in_review": "Under review",
+            "dispatched": "Dispatched",
+            "assigned": "Assigned",
+            "in_progress": "In progress",
+            "resolved": "Resolved",
+            "closed": "Closed",
+            "reopened": "Reopened",
+            "rejected": "Under review",
+        }
+        if not incident_status:
+            return "Queued"
+        return mapping.get(incident_status, incident_status.replace("_", " ").title())
+
+    def _link_citizen_complaint(
+        db: Session,
+        *,
+        ingestion_id: str | None,
+        ticket_id: str,
+        incident_id: str,
+        department: str | None,
+    ) -> None:
+        if not ingestion_id:
+            return
+        cc = db.query(CitizenComplaint).filter(CitizenComplaint.id == ingestion_id).first()
+        if cc is None:
+            return
+        cc.ticket_id = ticket_id
+        cc.status = "processed"
+        src_evt = f"linked:{cc.id}"
+        exists = (
+            db.query(CitizenNotification)
+            .filter(CitizenNotification.source_event_id == src_evt)
+            .first()
+        )
+        if exists is None:
+            db.add(
+                CitizenNotification(
+                    citizen_id=cc.citizen_id,
+                    ticket_id=ticket_id,
+                    incident_id=incident_id,
+                    source_event_id=src_evt,
+                    type="processed",
+                    params={
+                        "tracking_code": cc.tracking_code,
+                        "stage": "Received",
+                        "department": department,
+                    },
+                )
+            )
+
+    def _enrich_citizen_complaint(
+        db: Session,
+        row: CitizenComplaint,
+        *,
+        include_detail: bool = False,
+    ) -> dict[str, Any]:
+        stage = "Queued" if row.status == "queued" else "Received"
+        department: str | None = None
+        eta_at: str | None = None
+        resolution_note: str | None = None
+        incident_status: str | None = None
+        timeline: list[dict[str, Any]] = []
+        if row.ticket_id:
+            ticket = db.query(Ticket).filter(Ticket.ticket_id == row.ticket_id).first()
+            if ticket is not None:
+                department = ticket.department
+                inc = (
+                    db.query(Incident)
+                    .filter(Incident.incident_id == ticket.incident_id)
+                    .first()
+                )
+                if inc is not None:
+                    incident_status = inc.status
+                    stage = _citizen_stage(inc.status)
+                    department = inc.department or department
+                    eta_at = inc.eta_at.isoformat() if inc.eta_at else None
+                    resolution_note = inc.resolution_note
+                    if include_detail:
+                        events = (
+                            db.query(IncidentEvent)
+                            .filter(IncidentEvent.incident_id == inc.incident_id)
+                            .order_by(IncidentEvent.created_at.asc())
+                            .all()
+                        )
+                        timeline = [
+                            {
+                                "stage": _citizen_stage(e.to_status),
+                                "event_type": e.event_type,
+                                "note": e.note,
+                                "created_at": e.created_at.isoformat() if e.created_at else None,
+                            }
+                            for e in events
+                        ]
+        data: dict[str, Any] = {
+            "id": row.id,
+            "tracking_code": row.tracking_code,
+            "status": row.status,
+            "incident_status": incident_status,
+            "stage": stage,
+            "department": department,
+            "eta_at": eta_at,
+            "resolution_note": resolution_note,
+            "ticket_id": row.ticket_id,
+            "created_at": row.created_at.isoformat(),
+        }
+        if include_detail:
+            data.update(
+                {
+                    "text": row.text,
+                    "latitude": row.latitude,
+                    "longitude": row.longitude,
+                    "language_hint": row.language_hint,
+                    "timeline": timeline,
+                }
+            )
+        return data
+
     @app.get("/citizen/complaints")
     def citizen_list_complaints(
         citizen: Citizen = Depends(_active_citizen),
@@ -2075,16 +2238,7 @@ def create_app(
             .order_by(CitizenComplaint.created_at.desc())
             .all()
         )
-        return [
-            {
-                "id": r.id,
-                "tracking_code": r.tracking_code,
-                "status": r.status,
-                "ticket_id": r.ticket_id,
-                "created_at": r.created_at.isoformat(),
-            }
-            for r in rows
-        ]
+        return [_enrich_citizen_complaint(db, r) for r in rows]
 
     @app.get("/citizen/complaints/{complaint_id}")
     def citizen_get_complaint(
@@ -2102,16 +2256,7 @@ def create_app(
         )
         if row is None:
             raise HTTPException(status_code=404, detail="Complaint not found")
-        return {
-            "id": row.id,
-            "tracking_code": row.tracking_code,
-            "text": row.text,
-            "latitude": row.latitude,
-            "longitude": row.longitude,
-            "status": row.status,
-            "ticket_id": row.ticket_id,
-            "created_at": row.created_at.isoformat(),
-        }
+        return _enrich_citizen_complaint(db, row, include_detail=True)
 
     @app.get("/citizen/notifications")
     def citizen_list_notifications(

@@ -96,10 +96,58 @@ def test_4_1_4_2_4_6_4_7_citizen_account_isolation_and_lifecycle(tmp_path: Path)
             assert msgs and msgs[-1]["complaint"]["source"] == "web_portal"
             assert msgs[-1]["tracking_code"] == sub_body["tracking_code"]
 
-            # Received notification created in-app
+            # Simulate worker forwarding the queued citizen complaint to /internal/complaints/process
+            worker_msg = msgs[-1]
+            proc = await client.post(
+                "/internal/complaints/process",
+                json={**worker_msg["complaint"], "ingestion_id": worker_msg["message_id"]},
+                headers={"X-CityOps-Worker-Token": "test-worker-token"},
+            )
+            assert proc.status_code == 200, proc.text
+            proc_body = proc.json()
+            assert proc_body["channel"] == "web"
+
+            # Citizen complaint is now linked to the ticket and shows live stage
+            detail_after_proc = await client.get(f"/citizen/complaints/{cid}", headers=cit_a_h)
+            assert detail_after_proc.status_code == 200
+            d_json = detail_after_proc.json()
+            assert d_json["status"] == "processed"
+            assert d_json["ticket_id"] == proc_body["ticket_id"]
+            assert d_json["stage"] in {"Received", "Under review", "Dispatched"}
+
+            # Received + processed notifications created in-app
+            notifs_proc = await client.get("/citizen/notifications", headers=cit_a_h)
+            assert any(n["type"] == "processed" for n in notifs_proc.json())
+
+            # Staff transitions the incident -> citizen gets notification and updated timeline
+            admin_tok = (
+                await client.post(
+                    "/auth/login",
+                    json={"email": "admin@cityops.local", "password": "admin-dev-password"},
+                )
+            ).json()["access_token"]
+            admin_h = {"Authorization": f"Bearer {admin_tok}"}
+            inc_id = proc_body["incident_id"]
+            assign_res = await client.post(
+                f"/incidents/{inc_id}/assign",
+                json={"assignee": "Crew Alpha"},
+                headers=admin_h,
+            )
+            assert assign_res.status_code == 200, assign_res.text
+
+            detail_after_assign = await client.get(f"/citizen/complaints/{cid}", headers=cit_a_h)
+            assert detail_after_assign.status_code == 200
+            da_json = detail_after_assign.json()
+            assert da_json["stage"] == "Assigned"
+            assert any(ev["stage"] == "Assigned" for ev in da_json["timeline"])
+
+            notifs_assign = await client.get("/citizen/notifications", headers=cit_a_h)
+            assert any(n["type"] == "assigned" for n in notifs_assign.json())
+
+            # Unread count includes notifications, mark all read clears them
             unread = await client.get("/citizen/notifications/unread-count", headers=cit_a_h)
             assert unread.status_code == 200
-            assert unread.json()["unread_count"] >= 1
+            assert unread.json()["unread_count"] >= 3
             read_all = await client.post("/citizen/notifications/read-all", headers=cit_a_h)
             assert read_all.status_code == 200
             unread_after = await client.get("/citizen/notifications/unread-count", headers=cit_a_h)
