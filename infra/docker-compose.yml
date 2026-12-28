@@ -207,7 +207,6 @@ services:
       - cityops_net
     depends_on:
       migrate:
-      migrate:
         condition: service_completed_successfully
       seed:
         condition: service_completed_successfully
