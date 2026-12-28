@@ -76,7 +76,7 @@ def create_access_token(
 ) -> str:
     settings = get_settings()
     exp = datetime.now(UTC) + timedelta(minutes=settings.jwt_expire_minutes)
-    payload: dict[str, Any] = {"sub": email, "role": role, "exp": exp}
+    payload: dict[str, Any] = {"sub": email, "role": role, "aud": "staff", "exp": exp}
     if department:
         payload["department"] = department
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
@@ -86,7 +86,10 @@ def decode_token(token: str) -> dict[str, Any]:
     settings = get_settings()
     try:
         return jwt.decode(
-            token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm]
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+            audience="staff",
         )
     except jwt.PyJWTError as exc:
         raise HTTPException(

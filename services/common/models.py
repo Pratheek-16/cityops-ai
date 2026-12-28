@@ -219,6 +219,76 @@ class WorkOrder(Base):
     created_at = Column(DateTime, nullable=False, default=_utc_now)
 
 
+class Citizen(Base):
+    """Separate citizen account table (never mixed with staff users; R3 4.1)."""
+
+    __tablename__ = "citizens"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    login_id = Column(String(255), nullable=False, unique=True, index=True)
+    password_hash = Column(String(512), nullable=False)
+    display_name = Column(String(128), nullable=True)
+    preferred_language = Column(String(8), nullable=False, default="en")
+    is_active = Column(Boolean, nullable=False, default=True)
+    token_version = Column(Integer, nullable=False, default=0)
+    failed_login_count = Column(Integer, nullable=False, default=0)
+    locked_until = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+    last_login_at = Column(DateTime, nullable=True)
+
+
+class CitizenRecoveryCode(Base):
+    """One-time hashed recovery codes for citizen password reset (R3 4.1)."""
+
+    __tablename__ = "citizen_recovery_codes"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    citizen_id = Column(String(36), ForeignKey("citizens.id"), nullable=False, index=True)
+    code_hash = Column(String(512), nullable=False)
+    used_at = Column(DateTime, nullable=True)
+
+
+class CitizenComplaint(Base):
+    """Website complaint submitted by a citizen account (R3 4.2)."""
+
+    __tablename__ = "citizen_complaints"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    citizen_id = Column(String(36), ForeignKey("citizens.id"), nullable=True, index=True)
+    tracking_code = Column(String(16), nullable=False, unique=True, index=True)
+    text = Column(Text, nullable=False)
+    latitude = Column(Float, nullable=False)
+    longitude = Column(Float, nullable=False)
+    language_hint = Column(String(8), nullable=True)
+    status = Column(String(32), nullable=False, default="queued")
+    ticket_id = Column(String(36), nullable=True, index=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+
+
+class CitizenNotification(Base):
+    """In-app notifications only — no email/SMS/WhatsApp (R3 4.5)."""
+
+    __tablename__ = "citizen_notifications"
+    __table_args__ = (
+        UniqueConstraint(
+            "citizen_id",
+            "source_event_id",
+            "type",
+            name="uq_citizen_notif_event_type",
+        ),
+    )
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    citizen_id = Column(String(36), ForeignKey("citizens.id"), nullable=False, index=True)
+    ticket_id = Column(String(36), nullable=True)
+    incident_id = Column(String(36), nullable=True)
+    source_event_id = Column(String(64), nullable=False)
+    type = Column(String(64), nullable=False)
+    params = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+    read_at = Column(DateTime, nullable=True)
+
+
 class User(Base):
     """Database-backed user account with Argon2 password hash (S4)."""
 

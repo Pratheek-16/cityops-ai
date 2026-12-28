@@ -39,10 +39,17 @@ from services.api.auth import (
     TokenResponse,
     create_access_token,
     get_current_user,
+    hash_password,
     require_roles,
     validate_demo_users_for_env,
     validate_jwt_secret_for_env,
     verify_password,
+)
+from services.api.citizen_auth import (
+    create_citizen_token,
+    generate_recovery_codes,
+    generate_tracking_code,
+    get_current_citizen_claims,
 )
 from services.api.security import (
     SlidingWindowRateLimiter,
@@ -56,6 +63,10 @@ from services.common.embeddings import MultilingualEmbedder
 from services.common.events import EventPublisher
 from services.common.models import (
     Briefing,
+    Citizen,
+    CitizenComplaint,
+    CitizenNotification,
+    CitizenRecoveryCode,
     Incident,
     IncidentEvent,
     PolicyDocument,
@@ -1777,5 +1788,378 @@ def create_app(
                 await ws.receive_text()
         except WebSocketDisconnect:
             ws_manager.disconnect(ws)
+
+    def _active_citizen(
+        claims: dict[str, Any] = Depends(get_current_citizen_claims),
+        db: Session = Depends(get_db),
+    ) -> Citizen:
+        citizen = db.get(Citizen, claims["sub"])
+        if (
+            citizen is None
+            or not citizen.is_active
+            or int(citizen.token_version or 0) != int(claims.get("tv", -1))
+        ):
+            raise HTTPException(status_code=401, detail="Invalid or expired citizen session")
+        return citizen
+
+    @app.post("/citizen/register", status_code=201)
+    def citizen_register(
+        payload: dict[str, Any],
+        request: Request,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        ip = resolve_client_ip(request)
+        if not login_limiter.allow(f"cit_reg:{ip}"):
+            raise HTTPException(status_code=429, detail="Too many registration attempts.")
+        login_id = str(payload.get("login_id", "")).strip().lower()
+        password = str(payload.get("password", ""))
+        lang = str(payload.get("preferred_language", "en"))
+        if not login_id or len(login_id) < 3:
+            raise HTTPException(status_code=422, detail="login_id is required.")
+        if len(password) < 10:
+            raise HTTPException(status_code=422, detail="Password must be at least 10 characters.")
+        if lang not in ("en", "te", "hi"):
+            raise HTTPException(status_code=422, detail="preferred_language must be en, te, or hi.")
+        if db.query(Citizen).filter(Citizen.login_id == login_id).first() is not None:
+            raise HTTPException(status_code=409, detail="Account already exists.")
+        citizen = Citizen(
+            login_id=login_id,
+            password_hash=hash_password(password),
+            display_name=(str(payload.get("display_name", "")).strip() or None),
+            preferred_language=lang,
+            is_active=True,
+            token_version=0,
+        )
+        db.add(citizen)
+        db.flush()
+        codes = generate_recovery_codes(8)
+        for code in codes:
+            db.add(CitizenRecoveryCode(citizen_id=citizen.id, code_hash=hash_password(code)))
+        db.commit()
+        token = create_citizen_token(citizen.id, citizen.login_id, citizen.token_version)
+        return {
+            "id": citizen.id,
+            "login_id": citizen.login_id,
+            "preferred_language": citizen.preferred_language,
+            "access_token": token,
+            "token_type": "bearer",
+            "recovery_codes": codes,
+        }
+
+    @app.post("/citizen/login")
+    def citizen_login(
+        payload: dict[str, Any],
+        request: Request,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        ip = resolve_client_ip(request)
+        if not login_limiter.allow(f"cit_login:{ip}"):
+            raise HTTPException(status_code=429, detail="Too many login attempts.")
+        login_id = str(payload.get("login_id", "")).strip().lower()
+        password = str(payload.get("password", ""))
+        generic_err = "Invalid login ID or password."
+        citizen = db.query(Citizen).filter(Citizen.login_id == login_id).first()
+        if citizen is None or not citizen.is_active:
+            raise HTTPException(status_code=401, detail=generic_err)
+        now = datetime.now(UTC).replace(tzinfo=None)
+        if citizen.locked_until and citizen.locked_until > now:
+            raise HTTPException(status_code=429, detail="Account temporarily locked.")
+        if not verify_password(password, citizen.password_hash):
+            citizen.failed_login_count = int(citizen.failed_login_count or 0) + 1
+            if citizen.failed_login_count >= settings.citizen_login_max_failures:
+                citizen.locked_until = now + timedelta(minutes=15)
+            db.commit()
+            raise HTTPException(status_code=401, detail=generic_err)
+        citizen.failed_login_count = 0
+        citizen.locked_until = None
+        citizen.last_login_at = now
+        db.commit()
+        token = create_citizen_token(citizen.id, citizen.login_id, citizen.token_version)
+        return {
+            "id": citizen.id,
+            "login_id": citizen.login_id,
+            "preferred_language": citizen.preferred_language,
+            "access_token": token,
+            "token_type": "bearer",
+        }
+
+    @app.get("/citizen/me")
+    def citizen_me(citizen: Citizen = Depends(_active_citizen)) -> dict[str, Any]:
+        return {
+            "id": citizen.id,
+            "login_id": citizen.login_id,
+            "display_name": citizen.display_name,
+            "preferred_language": citizen.preferred_language,
+            "created_at": citizen.created_at.isoformat() if citizen.created_at else None,
+        }
+
+    @app.post("/citizen/complaints", status_code=202)
+    def citizen_create_complaint(
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        text_val = str(payload.get("text", "")).strip()
+        if len(text_val) < 10 or len(text_val) > 2000:
+            raise HTTPException(status_code=422, detail="text must be 10-2000 characters.")
+        try:
+            lat = float(payload["latitude"])
+            lon = float(payload["longitude"])
+        except (KeyError, ValueError, TypeError) as exc:
+            raise HTTPException(status_code=422, detail="latitude and longitude required.") from exc
+        if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+            raise HTTPException(status_code=422, detail="Coordinates out of range.")
+        day_ago = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)
+        today_count = (
+            db.query(CitizenComplaint)
+            .filter(
+                CitizenComplaint.citizen_id == citizen.id,
+                CitizenComplaint.created_at >= day_ago,
+            )
+            .count()
+        )
+        if today_count >= settings.citizen_max_complaints_per_day:
+            raise HTTPException(status_code=429, detail="Daily complaint limit reached.")
+        tracking_code = generate_tracking_code(12)
+        cc = CitizenComplaint(
+            citizen_id=citizen.id,
+            tracking_code=tracking_code,
+            text=text_val,
+            latitude=lat,
+            longitude=lon,
+            language_hint=payload.get("language_hint"),
+            status="queued",
+        )
+        db.add(cc)
+        db.flush()
+        msg = {
+            "message_id": cc.id,
+            "tracking_code": tracking_code,
+            "citizen_id": citizen.id,
+            "complaint": {
+                "text": text_val,
+                "latitude": lat,
+                "longitude": lon,
+                "source": "web_portal",
+                "language_hint": payload.get("language_hint"),
+            },
+        }
+        try:
+            if hasattr(broker, "publish_confirmed"):
+                broker.publish_confirmed(settings.kafka_topic_complaints_raw, msg)
+            else:
+                broker.publish(settings.kafka_topic_complaints_raw, msg)
+        except DeliveryError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Message broker unavailable; complaint not queued.",
+                headers={"Retry-After": "5"},
+            ) from exc
+        db.add(
+            CitizenNotification(
+                citizen_id=citizen.id,
+                source_event_id=f"received:{cc.id}",
+                type="received",
+                params={"tracking_code": tracking_code},
+            )
+        )
+        db.commit()
+        return {
+            "id": cc.id,
+            "tracking_code": tracking_code,
+            "status": cc.status,
+            "created_at": cc.created_at.isoformat(),
+        }
+
+    @app.get("/citizen/complaints")
+    def citizen_list_complaints(
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        rows = (
+            db.query(CitizenComplaint)
+            .filter(CitizenComplaint.citizen_id == citizen.id)
+            .order_by(CitizenComplaint.created_at.desc())
+            .all()
+        )
+        return [
+            {
+                "id": r.id,
+                "tracking_code": r.tracking_code,
+                "status": r.status,
+                "ticket_id": r.ticket_id,
+                "created_at": r.created_at.isoformat(),
+            }
+            for r in rows
+        ]
+
+    @app.get("/citizen/complaints/{complaint_id}")
+    def citizen_get_complaint(
+        complaint_id: str,
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        row = (
+            db.query(CitizenComplaint)
+            .filter(
+                CitizenComplaint.id == complaint_id,
+                CitizenComplaint.citizen_id == citizen.id,
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Complaint not found")
+        return {
+            "id": row.id,
+            "tracking_code": row.tracking_code,
+            "text": row.text,
+            "latitude": row.latitude,
+            "longitude": row.longitude,
+            "status": row.status,
+            "ticket_id": row.ticket_id,
+            "created_at": row.created_at.isoformat(),
+        }
+
+    @app.get("/citizen/notifications")
+    def citizen_list_notifications(
+        unread: bool = False,
+        limit: int = Query(default=50, ge=1, le=200),
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        q = db.query(CitizenNotification).filter(CitizenNotification.citizen_id == citizen.id)
+        if unread:
+            q = q.filter(CitizenNotification.read_at.is_(None))
+        rows = q.order_by(CitizenNotification.created_at.desc()).limit(limit).all()
+        return [
+            {
+                "id": n.id,
+                "type": n.type,
+                "params": n.params,
+                "ticket_id": n.ticket_id,
+                "incident_id": n.incident_id,
+                "read_at": n.read_at.isoformat() if n.read_at else None,
+                "created_at": n.created_at.isoformat(),
+            }
+            for n in rows
+        ]
+
+    @app.get("/citizen/notifications/unread-count")
+    def citizen_unread_count(
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, int]:
+        count = (
+            db.query(CitizenNotification)
+            .filter(
+                CitizenNotification.citizen_id == citizen.id,
+                CitizenNotification.read_at.is_(None),
+            )
+            .count()
+        )
+        return {"unread_count": count}
+
+    @app.post("/citizen/notifications/{notif_id}/read")
+    def citizen_mark_read(
+        notif_id: str,
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, str]:
+        notif = (
+            db.query(CitizenNotification)
+            .filter(
+                CitizenNotification.id == notif_id,
+                CitizenNotification.citizen_id == citizen.id,
+            )
+            .first()
+        )
+        if notif is None:
+            raise HTTPException(status_code=404, detail="Notification not found")
+        if notif.read_at is None:
+            notif.read_at = datetime.now(UTC).replace(tzinfo=None)
+            db.commit()
+        return {"status": "read"}
+
+    @app.post("/citizen/notifications/read-all")
+    def citizen_mark_all_read(
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, str]:
+        now = datetime.now(UTC).replace(tzinfo=None)
+        (
+            db.query(CitizenNotification)
+            .filter(
+                CitizenNotification.citizen_id == citizen.id,
+                CitizenNotification.read_at.is_(None),
+            )
+            .update({CitizenNotification.read_at: now})
+        )
+        db.commit()
+        return {"status": "ok"}
+
+    @app.get("/citizen/me/export")
+    def citizen_export(
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        complaints = (
+            db.query(CitizenComplaint)
+            .filter(CitizenComplaint.citizen_id == citizen.id)
+            .all()
+        )
+        notifs = (
+            db.query(CitizenNotification)
+            .filter(CitizenNotification.citizen_id == citizen.id)
+            .all()
+        )
+        return {
+            "account": {
+                "id": citizen.id,
+                "login_id": citizen.login_id,
+                "display_name": citizen.display_name,
+                "preferred_language": citizen.preferred_language,
+            },
+            "complaints": [
+                {
+                    "id": c.id,
+                    "tracking_code": c.tracking_code,
+                    "status": c.status,
+                    "created_at": c.created_at.isoformat(),
+                }
+                for c in complaints
+            ],
+            "notifications": [
+                {
+                    "id": n.id,
+                    "type": n.type,
+                    "params": n.params,
+                    "created_at": n.created_at.isoformat(),
+                }
+                for n in notifs
+            ],
+        }
+
+    @app.delete("/citizen/me")
+    def citizen_delete_account(
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, str]:
+        password = str(payload.get("password", ""))
+        if not verify_password(password, citizen.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid password.")
+        db.query(CitizenRecoveryCode).filter(
+            CitizenRecoveryCode.citizen_id == citizen.id
+        ).delete()
+        db.query(CitizenNotification).filter(
+            CitizenNotification.citizen_id == citizen.id
+        ).delete()
+        db.query(CitizenComplaint).filter(
+            CitizenComplaint.citizen_id == citizen.id
+        ).update({CitizenComplaint.citizen_id: None})
+        db.delete(citizen)
+        db.commit()
+        return {"status": "deleted"}
 
     return app

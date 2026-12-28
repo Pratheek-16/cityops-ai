@@ -222,6 +222,19 @@ production implementation.
 | 3.4 | Automatic reopen on duplicate match inside `REOPEN_WINDOW_HOURS` & `recurrence_of` | Open (manual `/reopen` works) |
 | 3.5 | Lifecycle analytics (`GET /analytics/lifecycle`) & advisory-locked auto-close | Partially fixed (`GET /analytics/lifecycle` returning MTTR, FRT, SLA compliance %, reopen rate passing; auto-close scheduler job remains open) |
 
+## Round-3 Phase 4: Citizen Accounts, Cross-Channel Tracking, In-App Notifications
+
+| Item | Requirement | Status |
+|---|---|---|
+| 4.1 | Separate `citizens` & `citizen_recovery_codes` tables, `CITIZEN_JWT_SECRET_KEY`, `aud="citizen"` vs `aud="staff"`, register/login/lockout/me | Partially fixed (`0009_citizen_portal.py`, `services/api/citizen_auth.py`, register/login/lockout/me passing; httpOnly cookie/CSRF & 10k-password list remain open) |
+| 4.2 | Website complaint submission (`POST/GET /citizen/complaints`) with `tracking_code` & confirmed Kafka delivery | Fixed (backend E2E passing in `tests/test_r3_phase4_citizen.py`; photo upload remains open) |
+| 4.3 | `X-Channel-Key` gateway auth & HMAC `contact_hash` for external channels | Open |
+| 4.4 | Cross-channel identifier discovery & link claims (strict/one-click) | Open |
+| 4.5 | In-app notifications only (`citizen_notifications`, unread count, mark read/read-all; no email/SMS/WhatsApp) | Partially fixed (CRUD + received notification passing; lifecycle event fan-out & `/ws/citizen` remain open) |
+| 4.6 | IDOR-safe citizen complaint views (`404` for others) | Fixed (`tests/test_r3_phase4_citizen.py` passing; confirm/comment/withdraw endpoints remain open) |
+| 4.7 | Privacy export (`GET /citizen/me/export`) & account deletion (`DELETE /citizen/me`) | Fixed (`tests/test_r3_phase4_citizen.py` passing) |
+| 4.8 | `/portal` React frontend (en/te/hi i18n) | Open |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |

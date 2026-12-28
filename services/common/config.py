@@ -67,10 +67,14 @@ class Settings(BaseSettings):
 
     # Security
     jwt_secret_key: str = "change-me-in-production-super-secret-key"
+    citizen_jwt_secret_key: str = "change-me-in-production-citizen-secret-key"
     jwt_algorithm: str = "HS256"
     jwt_expire_minutes: int = 60
     rate_limit_per_minute: int = 120
     login_rate_limit_per_minute: int = 20
+    citizen_login_max_failures: int = 5
+    citizen_max_complaints_per_day: int = 10
+    notification_retention_days: int = 180
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     trusted_proxy_ips: str = ""
     worker_threads: int = 8
