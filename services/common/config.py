@@ -34,7 +34,9 @@ class Settings(BaseSettings):
     llm_max_retries: int = 2
 
     # Models
+    embedding_backend: str = "bge_m3"
     embedding_model: str = "BAAI/bge-m3"
+    allow_stub_models: bool = False
     classifier_model: str = "xlm-roberta-base"
     classifier_confidence_threshold: float = 0.75
     classifier_artifact_path: str = ""

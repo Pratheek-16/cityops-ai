@@ -1,10 +1,69 @@
 """Production multilingual embeddings backed by the configured BGE-M3 model."""
 
+import hashlib
+import logging
+import re
 from collections.abc import Iterable
 
 import numpy as np
 
 from services.common.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+
+def validate_stub_models_for_env() -> None:
+    """Refuse stub models in production or when ALLOW_STUB_MODELS is not enabled."""
+    settings = get_settings()
+    uses_stub = (
+        settings.embedding_backend.lower() == "hash"
+        or settings.llm_provider.lower() == "stub"
+    )
+    if not uses_stub:
+        return
+    if settings.app_env.lower() == "production":
+        raise RuntimeError(
+            "Stub model backends (EMBEDDING_BACKEND=hash / LLM_PROVIDER=stub) "
+            "are forbidden when APP_ENV=production."
+        )
+    if not settings.allow_stub_models:
+        raise RuntimeError(
+            "Stub model backends require ALLOW_STUB_MODELS=true."
+        )
+    logger.warning(
+        "STUB MODELS ACTIVE (embedding_backend=%s, llm_provider=%s). "
+        "Do NOT use in production.",
+        settings.embedding_backend,
+        settings.llm_provider,
+    )
+
+
+class StubHashEmbedder:
+    """Deterministic lexical stub embedder for CI/tests only (never production)."""
+
+    dim = 128
+
+    def embed(self, original_text: str, secondary_en: str = "") -> list[float]:
+        text = secondary_en if secondary_en and secondary_en != original_text else original_text
+        vector = np.zeros(self.dim, dtype=np.float32)
+        cleaned = re.sub(r"\s+", " ", text.lower().strip())
+        for index in range(max(0, len(cleaned) - 2)):
+            gram = cleaned[index : index + 3]
+            slot = int(hashlib.sha256(gram.encode("utf-8")).hexdigest(), 16) % self.dim
+            vector[slot] += 1.0
+        norm = float(np.linalg.norm(vector))
+        return (vector / norm if norm else vector).tolist()
+
+    def embed_batch(self, texts: Iterable[str]) -> list[list[float]]:
+        return [self.embed(t) for t in texts]
+
+
+def build_embedder() -> "MultilingualEmbedder | StubHashEmbedder":
+    """Return configured embedder (defaults to BGE-M3; hash stub only when explicitly allowed)."""
+    validate_stub_models_for_env()
+    if get_settings().embedding_backend.lower() == "hash":
+        return StubHashEmbedder()
+    return MultilingualEmbedder()
 
 
 class MultilingualEmbedder:

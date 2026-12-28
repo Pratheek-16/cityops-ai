@@ -203,6 +203,15 @@ production implementation.
 | 1.5 | Bounded `anyio` thread offloading for blocking work on event loop (G3) | Open (config `WORKER_THREADS` added; threadpool wrapper & concurrency test pending) |
 | 1.6 | One-time Redis WebSocket tickets (`POST /auth/ws-ticket`) & reject JWT in query string | Fixed (`services/api/main.py`, `frontend/src/api.ts`, `LiveOperationsPage.tsx`; tests passing) |
 
+## Round-3 Phase 2: Real-Stack CI, PostGIS, Docker Builds, and mypy
+
+| Item | Requirement | Status |
+|---|---|---|
+| 2.1 | Stub model backends (`EMBEDDING_BACKEND=hash`, `ALLOW_STUB_MODELS=true`, refused in prod) + `tests/integration/` marker & CI step | Partially fixed (`StubHashEmbedder` guard & `tests/integration/test_real_stack.py` added; unit guard tests passing; live CI API+worker E2E matrix pending GitHub run) |
+| 2.2 | Docker build CI job (`docker compose config`, frontend & API images) | Configured in `.github/workflows/ci.yml` (pending first GitHub Actions run) |
+| 2.3 | PostGIS GiST prefilter (`&& ST_Expand`) + SRID 4326 check | Implemented in `services/workflow/nodes/geo_enrich.py` (20k-row `EXPLAIN` verification pending live PostGIS) |
+| 2.4 | `mypy services` clean & in CI | Open (`mypy` added to `[project.optional-dependencies] dev`; not installed locally) |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |

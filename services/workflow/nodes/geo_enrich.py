@@ -88,26 +88,32 @@ def geo_enrich_node(
         if is_postgis:
             from sqlalchemy import func
 
+            # R3 2.3: Use geometry bounding-box prefilter (&& ST_Expand) so the GiST
+            # index on `geom` is usable before exact Geography ST_DWithin distance check.
             point = func.ST_SetSRID(func.ST_MakePoint(lon, lat), 4326)
+            place_deg = sensitive_radius_m / 111_000.0
+            inc_deg = sensor_radius_m / 111_000.0
             place_rows = (
                 session.query(SensitivePlace)
                 .filter(
+                    SensitivePlace.geom.op("&&")(func.ST_Expand(point, place_deg)),
                     func.ST_DWithin(
                         func.Geography(SensitivePlace.geom),
                         func.Geography(point),
                         sensitive_radius_m,
-                    )
+                    ),
                 )
                 .all()
             )
             inc_rows = (
                 session.query(Incident)
                 .filter(
+                    Incident.geom.op("&&")(func.ST_Expand(point, inc_deg)),
                     func.ST_DWithin(
                         func.Geography(Incident.geom),
                         func.Geography(point),
                         sensor_radius_m,
-                    )
+                    ),
                 )
                 .all()
             )
