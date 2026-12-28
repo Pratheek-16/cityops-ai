@@ -289,6 +289,22 @@ class CitizenNotification(Base):
     read_at = Column(DateTime, nullable=True)
 
 
+class AuditEvent(Base):
+    """Append-only audit trail for security-sensitive actions (R3 5.2)."""
+
+    __tablename__ = "audit_events"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    actor = Column(String(255), nullable=False)
+    action = Column(String(64), nullable=False, index=True)
+    target_type = Column(String(64), nullable=False)
+    target_id = Column(String(255), nullable=True)
+    diff = Column(JSON, nullable=False, default=dict)
+    ip = Column(String(64), nullable=True)
+    user_agent = Column(String(255), nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
+
+
 class User(Base):
     """Database-backed user account with Argon2 password hash (S4)."""
 

@@ -35,6 +35,8 @@ from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from services.api.auth import (
+    MIN_PASSWORD_LENGTH,
+    ROLES,
     LoginRequest,
     TokenResponse,
     create_access_token,
@@ -62,6 +64,7 @@ from services.common.database import get_session_factory
 from services.common.embeddings import MultilingualEmbedder
 from services.common.events import EventPublisher
 from services.common.models import (
+    AuditEvent,
     Briefing,
     Citizen,
     CitizenComplaint,
@@ -178,6 +181,14 @@ SLA_HOURS_BY_PRIORITY: dict[str, int] = {
     "P3": 24,
     "P4": 48,
 }
+
+
+def _csv_safe(value: Any) -> str:
+    """Neutralize spreadsheet formula injection in CSV exports (R3 5.2)."""
+    text = "" if value is None else str(value)
+    if text and text[0] in ("=", "+", "-", "@"):
+        return f"'{text}"
+    return text
 
 
 def compute_sla_due_at(priority: str, base_time: datetime | None = None) -> datetime:
@@ -2161,5 +2172,209 @@ def create_app(
         db.delete(citizen)
         db.commit()
         return {"status": "deleted"}
+
+    def _record_audit(
+        db: Session,
+        *,
+        actor: str,
+        action: str,
+        target_type: str,
+        target_id: str | None = None,
+        diff: dict[str, Any] | None = None,
+        request: Request | None = None,
+    ) -> None:
+        db.add(
+            AuditEvent(
+                actor=actor,
+                action=action,
+                target_type=target_type,
+                target_id=target_id,
+                diff=diff or {},
+                ip=resolve_client_ip(request) if request is not None else None,
+                user_agent=(
+                    request.headers.get("user-agent", "")[:255]
+                    if request is not None
+                    else None
+                ),
+            )
+        )
+
+    @app.get("/admin/users")
+    def admin_list_users(
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        rows = db.query(User).order_by(User.created_at.desc()).all()
+        return [
+            {
+                "email": u.email,
+                "role": u.role,
+                "department": u.department,
+                "is_active": u.is_active,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in rows
+        ]
+
+    @app.post("/admin/users", status_code=201)
+    def admin_create_user(
+        payload: dict[str, Any],
+        request: Request,
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        email = str(payload.get("email", "")).strip().lower()
+        role = str(payload.get("role", ""))
+        password = str(payload.get("password", ""))
+        department = payload.get("department")
+        if not email or "@" not in email:
+            raise HTTPException(status_code=422, detail="Valid email is required.")
+        if role not in ROLES:
+            raise HTTPException(status_code=422, detail=f"role must be one of {ROLES}.")
+        if len(password) < MIN_PASSWORD_LENGTH:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters.",
+            )
+        if db.get(User, email) is not None:
+            raise HTTPException(status_code=409, detail="User already exists.")
+        new_user = User(
+            email=email,
+            role=role,
+            department=department,
+            password_hash=hash_password(password),
+            is_active=True,
+        )
+        db.add(new_user)
+        _record_audit(
+            db,
+            actor=user["sub"],
+            action="user_created",
+            target_type="user",
+            target_id=email,
+            diff={"role": role, "department": department},
+            request=request,
+        )
+        db.commit()
+        return {"email": email, "role": role, "department": department, "is_active": True}
+
+    @app.patch("/admin/users/{email}")
+    def admin_update_user(
+        email: str,
+        payload: dict[str, Any],
+        request: Request,
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        target_email = email.strip().lower()
+        target = db.get(User, target_email)
+        if target is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        new_role = payload.get("role")
+        new_active = payload.get("is_active")
+        if new_role is not None:
+            if new_role not in ROLES:
+                raise HTTPException(status_code=422, detail=f"role must be one of {ROLES}.")
+            if target_email == user["sub"] and new_role != target.role:
+                raise HTTPException(status_code=400, detail="Cannot change your own role.")
+        if (
+            target.role == "Admin"
+            and target.is_active
+            and (new_role not in (None, "Admin") or new_active is False)
+        ):
+            active_admins = (
+                db.query(User)
+                .filter(User.role == "Admin", User.is_active.is_(True))
+                .count()
+            )
+            if active_admins <= 1:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Cannot deactivate or demote the last active Admin.",
+                )
+        before = {"role": target.role, "department": target.department, "is_active": target.is_active}
+        if new_role is not None:
+            target.role = new_role
+        if "department" in payload:
+            target.department = payload["department"]
+        if new_active is not None:
+            target.is_active = bool(new_active)
+        after = {"role": target.role, "department": target.department, "is_active": target.is_active}
+        _record_audit(
+            db,
+            actor=user["sub"],
+            action="user_updated",
+            target_type="user",
+            target_id=target_email,
+            diff={"before": before, "after": after},
+            request=request,
+        )
+        db.commit()
+        return {"email": target.email, **after}
+
+    @app.get("/admin/audit")
+    def admin_list_audit(
+        action: str | None = None,
+        limit: int = Query(default=200, ge=1, le=1000),
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        q = db.query(AuditEvent)
+        if action:
+            q = q.filter(AuditEvent.action == action)
+        rows = q.order_by(AuditEvent.created_at.desc()).limit(limit).all()
+        return [
+            {
+                "id": e.id,
+                "actor": e.actor,
+                "action": e.action,
+                "target_type": e.target_type,
+                "target_id": e.target_id,
+                "diff": e.diff,
+                "ip": e.ip,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in rows
+        ]
+
+    @app.get("/admin/audit/export")
+    def admin_export_audit_csv(
+        request: Request,
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> Response:
+        import csv
+        import io
+
+        _record_audit(
+            db,
+            actor=user["sub"],
+            action="audit_exported",
+            target_type="audit_events",
+            request=request,
+        )
+        db.commit()
+        rows = db.query(AuditEvent).order_by(AuditEvent.created_at.desc()).limit(5000).all()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["id", "created_at", "actor", "action", "target_type", "target_id", "ip", "diff"])
+        for e in rows:
+            writer.writerow(
+                [
+                    _csv_safe(e.id),
+                    _csv_safe(e.created_at.isoformat()),
+                    _csv_safe(e.actor),
+                    _csv_safe(e.action),
+                    _csv_safe(e.target_type),
+                    _csv_safe(e.target_id),
+                    _csv_safe(e.ip),
+                    _csv_safe(json.dumps(e.diff, ensure_ascii=False)),
+                ]
+            )
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": 'attachment; filename="audit_events.csv"'},
+        )
 
     return app

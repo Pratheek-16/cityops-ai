@@ -235,6 +235,17 @@ production implementation.
 | 4.7 | Privacy export (`GET /citizen/me/export`) & account deletion (`DELETE /citizen/me`) | Fixed (`tests/test_r3_phase4_citizen.py` passing) |
 | 4.8 | `/portal` React frontend (en/te/hi i18n) | Open |
 
+## Round-3 Phase 5: User Management, Audit Trail, RBAC Guard
+
+| Item | Requirement | Status |
+|---|---|---|
+| 5.1 | Admin user management API (`/admin/users` GET/POST/PATCH), last-Admin & self-role safeguards | Fixed (`tests/test_r3_phase5_admin_audit.py` passing; UI tab, password-change history & lockout counters remain open) |
+| 5.2 | Append-only `audit_events` table (`0010_audit_events.py`), `GET /admin/audit`, formula-safe CSV export | Fixed (`tests/test_r3_phase5_admin_audit.py` passing; role-scoped ticket/incident CSV export remains open) |
+| 5.3 | Authorization route policy guard enumerating `app.routes` | Fixed (`tests/test_rbac_matrix.py` passing) |
+| 5.4 | Review Queue UI (side-by-side gray-zone merge/keep separate buttons) | Open |
+| 5.5 | Lifecycle UI (timeline, assign/start/resolve/close/reopen, work orders) | Open |
+| 5.6 | OpenAPI TS codegen, vitest/RTL & Playwright smoke tests | Open |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |
