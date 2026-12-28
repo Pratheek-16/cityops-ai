@@ -10,11 +10,13 @@ import {
   LogOut,
   Map as MapIcon,
   Menu,
+  MessageSquarePlus,
   Shield,
   Upload,
   X,
 } from "lucide-react";
 import { apiFetch, getAuthMeta, getToken, setAuth } from "./api";
+import { clearCitizenAuth } from "./citizenApi";
 import { AdminPage } from "./pages/AdminPage";
 import { AnalyticsPage } from "./pages/AnalyticsPage";
 import { CitizenPortalPage } from "./pages/CitizenPortalPage";
@@ -29,6 +31,12 @@ import { SignInOverviewPage } from "./pages/SignInOverviewPage";
 
 const NAV = [
   { to: "/live-ops", label: "Live Ops", icon: MapIcon, roles: null as string[] | null },
+  {
+    to: "/my-complaints",
+    label: "My Complaints",
+    icon: MessageSquarePlus,
+    roles: ["Viewer", "Operator", "Department Officer", "Admin"],
+  },
   {
     to: "/reviews",
     label: "Review Queue",
@@ -183,6 +191,7 @@ function AppShell() {
     localStorage.removeItem("cityops_token");
     localStorage.removeItem("cityops_role");
     localStorage.removeItem("cityops_email");
+    clearCitizenAuth();
     refreshAuth();
   };
 
@@ -331,6 +340,7 @@ function AppShell() {
         <main className="flex-1 p-4 md:p-6 max-w-[1440px] w-full mx-auto">
           <Routes>
             <Route path="/live-ops" element={<LiveOperationsPage />} />
+            <Route path="/my-complaints" element={<CitizenPortalPage embedded />} />
             <Route path="/reviews" element={<ReviewQueuePage onAuthChange={refreshAuth} />} />
             <Route path="/incidents/:id" element={<IncidentDetailPage />} />
             <Route path="/departments" element={<DepartmentViewPage />} />

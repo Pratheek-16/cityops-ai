@@ -53,6 +53,12 @@ def test_4_1_4_2_4_6_4_7_citizen_account_isolation_and_lifecycle(tmp_path: Path)
             staff_h = {"Authorization": f"Bearer {staff_tok}"}
             assert (await client.get("/citizen/me", headers=staff_h)).status_code == 401
 
+            # Viewer can bridge into their own complaint-portal session without a second login
+            bridge = await client.post("/auth/portal-bridge", headers=staff_h)
+            assert bridge.status_code == 200, bridge.text
+            bridge_h = {"Authorization": f"Bearer {bridge.json()['access_token']}"}
+            assert (await client.get("/citizen/me", headers=bridge_h)).status_code == 200
+
             # Citizen token on staff route /incidents -> 401
             assert (await client.get("/incidents", headers=cit_a_h)).status_code == 401
 

@@ -11,6 +11,7 @@ ROUTE_POLICIES: dict[str, str] = {
     "/auth/login": "public",
     "/auth/signup": "public",
     "/auth/me": "staff",
+    "/auth/portal-bridge": "staff",
     "/auth/ws-ticket": "staff",
     "/complaints": "channel_or_public",
     "/internal/complaints/process": "internal_token",

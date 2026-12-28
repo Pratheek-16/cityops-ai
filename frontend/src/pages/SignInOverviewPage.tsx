@@ -140,12 +140,6 @@ export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void
 
         <div className="flex items-center gap-2">
           <Link
-            to="/portal"
-            className="rounded-full bg-light-primary-container text-light-primary px-4 py-1.5 text-xs font-semibold hover:opacity-90 transition"
-          >
-            Citizen Portal
-          </Link>
-          <Link
             to="/admin"
             className="rounded-full bg-light-surface-container text-light-on-surface px-4 py-1.5 text-xs font-semibold hover:bg-light-surface-container-high transition"
           >

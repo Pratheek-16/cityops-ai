@@ -16,6 +16,7 @@ import {
   Trash2,
   User,
 } from "lucide-react";
+import { apiFetch, getAuthMeta, getToken } from "../api";
 import {
   citizenFetch,
   clearCitizenAuth,
@@ -105,8 +106,9 @@ function notificationMessage(n: CitizenNotificationItem): string {
   return `Update on complaint ${code || n.type}.`;
 }
 
-export function CitizenPortalPage() {
+export function CitizenPortalPage({ embedded = false }: { embedded?: boolean }) {
   const [signedIn, setSignedIn] = useState(() => Boolean(getCitizenToken()));
+  const [bridging, setBridging] = useState(false);
   const [authMode, setAuthMode] = useState<"login" | "register" | "reset">("login");
   const [tab, setTab] = useState<Tab>("submit");
   const [resetCode, setResetCode] = useState("");
@@ -205,6 +207,26 @@ export function CitizenPortalPage() {
       setProfile(me);
     } catch (err) {
       setDataError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
+  // Auto-bridge signed-in Viewer/staff session into their complaint portal (no second login)
+  useEffect(() => {
+    const staffToken = getToken();
+    const staffEmail = getAuthMeta().email;
+    const currentCitizen = getCitizenMeta().loginId;
+    if (staffToken && (!getCitizenToken() || (staffEmail && currentCitizen !== staffEmail))) {
+      setBridging(true);
+      apiFetch<{ access_token: string; login_id: string; display_name?: string | null }>(
+        "/auth/portal-bridge",
+        { method: "POST" },
+      )
+        .then((res) => {
+          setCitizenAuth(res.access_token, res.login_id, res.display_name);
+          setSignedIn(true);
+        })
+        .catch(() => {})
+        .finally(() => setBridging(false));
     }
   }, []);
 
@@ -483,62 +505,78 @@ export function CitizenPortalPage() {
   const meta = getCitizenMeta();
 
   return (
-    <div className="min-h-screen bg-light-background text-light-on-background">
-      {/* Top Bar */}
-      <header className="bg-light-surface border-b border-light-outline-variant sticky top-0 z-20">
-        <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <Link
-              to="/"
-              className="p-2 rounded-full hover:bg-light-surface-container text-light-on-surface-variant"
-              aria-label="Back to home"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-            <svg className="w-6 h-6 shrink-0" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-              <circle cx="14" cy="14" r="10" stroke="#6D28D9" strokeWidth="4.5" />
-              <circle cx="14" cy="14" r="3.5" fill="#0F172A" />
-            </svg>
-            <div>
-              <span className="font-headline font-semibold text-base text-light-on-surface block leading-none">
-                Citizen Portal
-              </span>
-              <span className="text-[11px] text-light-on-surface-variant">
-                Submit &amp; track municipal complaints
-              </span>
-            </div>
-          </div>
-
-          {signedIn && !recoveryCodes && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setTab("notifications")}
-                className="relative p-2 rounded-full hover:bg-light-surface-container text-light-on-surface"
-                aria-label="Notifications"
+    <div className={embedded ? "space-y-5" : "min-h-screen bg-light-background text-light-on-background"}>
+      {/* Top Bar (standalone /portal only; inside sidebar layout we use the app sidebar) */}
+      {!embedded && (
+        <header className="bg-light-surface border-b border-light-outline-variant sticky top-0 z-20">
+          <div className="max-w-5xl mx-auto px-4 py-3 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <Link
+                to="/"
+                className="p-2 rounded-full hover:bg-light-surface-container text-light-on-surface-variant"
+                aria-label="Back to home"
               >
-                <Bell className="w-4 h-4" />
-                {unreadCount > 0 && (
-                  <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-light-primary text-white text-[10px] font-bold flex items-center justify-center">
-                    {unreadCount}
-                  </span>
-                )}
-              </button>
-              <span className="hidden sm:inline text-xs font-mono text-light-on-surface-variant">
-                {meta.loginId}
-              </span>
-              <button type="button" onClick={handleLogout} className="btn-ghost px-3 py-1.5 text-xs">
-                <LogOut className="w-3.5 h-3.5" />
-                Sign out
-              </button>
+                <ArrowLeft className="w-4 h-4" />
+              </Link>
+              <svg className="w-6 h-6 shrink-0" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+                <circle cx="14" cy="14" r="10" stroke="#6D28D9" strokeWidth="4.5" />
+                <circle cx="14" cy="14" r="3.5" fill="#0F172A" />
+              </svg>
+              <div>
+                <span className="font-headline font-semibold text-base text-light-on-surface block leading-none">
+                  Citizen Portal
+                </span>
+                <span className="text-[11px] text-light-on-surface-variant">
+                  Submit &amp; track municipal complaints
+                </span>
+              </div>
             </div>
-          )}
-        </div>
-      </header>
 
-      <main className="max-w-5xl mx-auto px-4 py-6">
-        {/* Recovery codes view (shown once right after registration) */}
-        {recoveryCodes ? (
+            {signedIn && !recoveryCodes && (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setTab("notifications")}
+                  className="relative p-2 rounded-full hover:bg-light-surface-container text-light-on-surface"
+                  aria-label="Notifications"
+                >
+                  <Bell className="w-4 h-4" />
+                  {unreadCount > 0 && (
+                    <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-light-primary text-white text-[10px] font-bold flex items-center justify-center">
+                      {unreadCount}
+                    </span>
+                  )}
+                </button>
+                <span className="hidden sm:inline text-xs font-mono text-light-on-surface-variant">
+                  {meta.loginId}
+                </span>
+                <button type="button" onClick={handleLogout} className="btn-ghost px-3 py-1.5 text-xs">
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </button>
+              </div>
+            )}
+          </div>
+        </header>
+      )}
+
+      {embedded && (
+        <div>
+          <h1 className="font-headline text-2xl font-semibold text-light-on-surface">
+            My Complaints &amp; Notifications
+          </h1>
+          <p className="text-xs text-light-on-surface-variant mt-0.5">
+            Raise a complaint directly, track live progress, and read your in-app updates.
+          </p>
+        </div>
+      )}
+
+      <main className={embedded ? "" : "max-w-5xl mx-auto px-4 py-6"}>
+        {bridging ? (
+          <div className="bg-light-surface border border-light-outline-variant rounded-2xl p-8 text-center text-xs text-light-on-surface-variant">
+            Connecting your account...
+          </div>
+        ) : recoveryCodes ? (
           <div className="max-w-lg mx-auto bg-light-surface border border-light-outline-variant rounded-2xl p-6 shadow-sm space-y-4">
             <div className="flex items-center gap-2.5 text-light-primary">
               <ShieldCheck className="w-5 h-5" />

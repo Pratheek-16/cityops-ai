@@ -750,6 +750,40 @@ def create_app(
             "department": user.get("department"),
         }
 
+    @app.post("/auth/portal-bridge")
+    def auth_portal_bridge(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        """Issue a linked complaint-portal token for the signed-in Viewer/staff user (no second login)."""
+        import secrets
+
+        login_id = str(user["sub"]).strip().lower()
+        citizen = db.query(Citizen).filter(Citizen.login_id == login_id).first()
+        if citizen is None:
+            staff_user = db.get(User, login_id)
+            citizen = Citizen(
+                login_id=login_id,
+                password_hash=hash_password(secrets.token_urlsafe(32)),
+                display_name=(staff_user.full_name if staff_user else None) or login_id.split("@")[0],
+                preferred_language="en",
+                is_active=True,
+                token_version=1,
+            )
+            db.add(citizen)
+            db.commit()
+            db.refresh(citizen)
+        elif not citizen.is_active:
+            raise HTTPException(status_code=403, detail="Account is deactivated.")
+        token = create_citizen_token(citizen.id, citizen.login_id, citizen.token_version)
+        return {
+            "id": citizen.id,
+            "login_id": citizen.login_id,
+            "display_name": citizen.display_name,
+            "access_token": token,
+            "token_type": "bearer",
+        }
+
     @app.post("/complaints", status_code=202)
     async def submit_complaint(
         payload: ComplaintCreate,
