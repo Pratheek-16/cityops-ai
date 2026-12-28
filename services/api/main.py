@@ -632,9 +632,14 @@ def create_app(
         if not login_limiter.allow(client_host):
             raise HTTPException(status_code=429, detail="Too many login attempts.")
         db_user = db.get(User, req.email.strip().lower())
-        if db_user is None or not db_user.is_active or not verify_password(
-            req.password, db_user.password_hash
-        ):
+        if db_user is None or not verify_password(req.password, db_user.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        if db_user.pending_approval:
+            raise HTTPException(
+                status_code=403,
+                detail="Your account is pending Admin approval before you can sign in.",
+            )
+        if not db_user.is_active:
             raise HTTPException(status_code=401, detail="Invalid credentials")
         token = create_access_token(
             db_user.email, db_user.role, department=db_user.department
@@ -645,6 +650,82 @@ def create_app(
             email=db_user.email,
             department=db_user.department,
         )
+
+    @app.post("/auth/signup", status_code=201)
+    def signup(
+        payload: dict[str, Any],
+        request: Request,
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        client_host = resolve_client_ip(request)
+        if not login_limiter.allow(f"signup:{client_host}"):
+            raise HTTPException(status_code=429, detail="Too many signup attempts.")
+        full_name = str(payload.get("full_name", "")).strip()
+        email = str(payload.get("email", "")).strip().lower()
+        password = str(payload.get("password", ""))
+        role = str(payload.get("role", "Viewer")).strip()
+        department = payload.get("department") or None
+        if len(full_name) < 2:
+            raise HTTPException(status_code=422, detail="Full name is required (min 2 chars).")
+        if not email or "@" not in email:
+            raise HTTPException(status_code=422, detail="Valid email address is required.")
+        if role not in ROLES:
+            raise HTTPException(status_code=422, detail=f"role must be one of {ROLES}.")
+        if len(password) < MIN_PASSWORD_LENGTH:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Password must be at least {MIN_PASSWORD_LENGTH} characters.",
+            )
+        if role == "Department Officer" and department not in ALLOWED_DEPARTMENTS:
+            raise HTTPException(
+                status_code=422,
+                detail="Department Officer requires a valid department.",
+            )
+        if role != "Department Officer":
+            department = None
+        if db.get(User, email) is not None:
+            raise HTTPException(status_code=409, detail="An account with this email already exists.")
+
+        is_viewer = role == "Viewer"
+        new_user = User(
+            email=email,
+            full_name=full_name,
+            role=role,
+            department=department,
+            password_hash=hash_password(password),
+            is_active=is_viewer,
+            pending_approval=not is_viewer,
+        )
+        db.add(new_user)
+        _record_audit(
+            db,
+            actor=email,
+            action="viewer_signup" if is_viewer else "user_signup_requested",
+            target_type="user",
+            target_id=email,
+            diff={"full_name": full_name, "role": role, "department": department},
+            request=request,
+        )
+        db.commit()
+        if is_viewer:
+            token = create_access_token(email, role, department=None)
+            return {
+                "status": "active",
+                "access_token": token,
+                "token_type": "bearer",
+                "email": email,
+                "full_name": full_name,
+                "role": role,
+                "department": None,
+            }
+        return {
+            "status": "pending_approval",
+            "email": email,
+            "full_name": full_name,
+            "role": role,
+            "department": department,
+            "message": f"Account requested for {full_name}. An Admin must approve it before sign-in.",
+        }
 
     @app.get("/auth/me")
     def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
@@ -2208,13 +2289,88 @@ def create_app(
         return [
             {
                 "email": u.email,
+                "full_name": u.full_name,
                 "role": u.role,
                 "department": u.department,
                 "is_active": u.is_active,
+                "pending_approval": bool(u.pending_approval),
                 "created_at": u.created_at.isoformat() if u.created_at else None,
             }
             for u in rows
         ]
+
+    @app.get("/admin/users/pending")
+    def admin_list_pending_users(
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        rows = (
+            db.query(User)
+            .filter(User.pending_approval.is_(True))
+            .order_by(User.created_at.asc())
+            .all()
+        )
+        return [
+            {
+                "email": u.email,
+                "full_name": u.full_name or u.email,
+                "role": u.role,
+                "department": u.department,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in rows
+        ]
+
+    @app.post("/admin/users/{email}/approve")
+    def admin_approve_user(
+        email: str,
+        request: Request,
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        target_email = email.strip().lower()
+        target = db.get(User, target_email)
+        if target is None or not target.pending_approval:
+            raise HTTPException(status_code=404, detail="Pending signup request not found.")
+        target.is_active = True
+        target.pending_approval = False
+        _record_audit(
+            db,
+            actor=user["sub"],
+            action="user_approved",
+            target_type="user",
+            target_id=target_email,
+            diff={"full_name": target.full_name, "role": target.role, "department": target.department},
+            request=request,
+        )
+        db.commit()
+        return {"email": target.email, "full_name": target.full_name, "role": target.role, "status": "approved"}
+
+    @app.post("/admin/users/{email}/reject")
+    def admin_reject_user(
+        email: str,
+        request: Request,
+        user: dict[str, Any] = Depends(require_roles("Admin")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        target_email = email.strip().lower()
+        target = db.get(User, target_email)
+        if target is None or not target.pending_approval:
+            raise HTTPException(status_code=404, detail="Pending signup request not found.")
+        full_name = target.full_name
+        role = target.role
+        db.delete(target)
+        _record_audit(
+            db,
+            actor=user["sub"],
+            action="user_rejected",
+            target_type="user",
+            target_id=target_email,
+            diff={"full_name": full_name, "role": role},
+            request=request,
+        )
+        db.commit()
+        return {"email": target_email, "status": "rejected"}
 
     @app.post("/admin/users", status_code=201)
     def admin_create_user(

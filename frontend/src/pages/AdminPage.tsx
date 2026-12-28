@@ -11,6 +11,14 @@ interface PolicyItem {
   version: string;
 }
 
+interface PendingUserItem {
+  email: string;
+  full_name: string;
+  role: string;
+  department: string | null;
+  created_at: string | null;
+}
+
 const SHOW_DEMO_HINT = import.meta.env.VITE_SHOW_DEMO_HINT === "true";
 
 const ROLE_DESCRIPTIONS = [
@@ -26,6 +34,7 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
   const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
+  const [pendingUsers, setPendingUsers] = useState<PendingUserItem[]>([]);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
@@ -44,9 +53,28 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
     apiFetch<PolicyItem[]>("/policies").then(setPolicies).catch(() => {});
   };
 
+  const loadPendingUsers = () => {
+    apiFetch<PendingUserItem[]>("/admin/users/pending").then(setPendingUsers).catch(() => setPendingUsers([]));
+  };
+
   useEffect(() => {
     loadPolicies();
+    loadPendingUsers();
   }, []);
+
+  const decidePendingUser = async (targetEmail: string, action: "approve" | "reject") => {
+    setErr("");
+    setMsg("");
+    try {
+      await apiFetch(`/admin/users/${encodeURIComponent(targetEmail)}/${action}`, {
+        method: "POST",
+      });
+      setMsg(`${action === "approve" ? "Approved" : "Rejected"} signup for ${targetEmail}`);
+      loadPendingUsers();
+    } catch (e2) {
+      setErr(String(e2));
+    }
+  };
 
   const login = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -194,6 +222,55 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
           )}
         </div>
       </div>
+
+      {/* Pending Account Approvals (Admin only) */}
+      {pendingUsers.length > 0 && (
+        <div className="civic-card p-5 space-y-3 text-xs border border-p2-border bg-p2-bg/30">
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-p2-text" />
+            <div className="font-semibold text-sm text-light-on-surface">
+              Pending account approval requests ({pendingUsers.length})
+            </div>
+          </div>
+          <div className="grid md:grid-cols-2 gap-2.5">
+            {pendingUsers.map((u) => (
+              <div
+                key={u.email}
+                className="civic-well p-3 flex items-center justify-between gap-3 bg-light-surface"
+              >
+                <div className="space-y-0.5 min-w-0">
+                  <div className="font-semibold text-light-on-surface truncate">
+                    {u.full_name}
+                  </div>
+                  <div className="text-[11px] font-mono text-light-on-surface-variant truncate">
+                    {u.email}
+                  </div>
+                  <div className="text-[11px] text-light-primary font-medium">
+                    {u.role}
+                    {u.department ? ` • ${u.department}` : ""}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => decidePendingUser(u.email, "approve")}
+                    className="btn-primary px-3 py-1 text-[11px]"
+                  >
+                    Approve
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => decidePendingUser(u.email, "reject")}
+                    className="btn-ghost px-3 py-1 text-[11px] text-p1-text"
+                  >
+                    Reject
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Policy Upload */}
       <form onSubmit={uploadPolicy} className="civic-card p-5 space-y-3 text-xs">

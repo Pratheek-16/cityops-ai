@@ -9,6 +9,7 @@ ROUTE_POLICIES: dict[str, str] = {
     "/ready": "public",
     "/metrics": "public",
     "/auth/login": "public",
+    "/auth/signup": "public",
     "/auth/me": "staff",
     "/auth/ws-ticket": "staff",
     "/complaints": "channel_or_public",
@@ -50,7 +51,10 @@ ROUTE_POLICIES: dict[str, str] = {
     "/citizen/notifications/{notif_id}/read": "citizen",
     "/citizen/notifications/read-all": "citizen",
     "/admin/users": "staff_admin",
+    "/admin/users/pending": "staff_admin",
     "/admin/users/{email}": "staff_admin",
+    "/admin/users/{email}/approve": "staff_admin",
+    "/admin/users/{email}/reject": "staff_admin",
     "/admin/audit": "staff_admin",
     "/admin/audit/export": "staff_admin",
 }

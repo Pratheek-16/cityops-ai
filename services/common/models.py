@@ -311,10 +311,12 @@ class User(Base):
     __tablename__ = "users"
 
     email = Column(String(255), primary_key=True)
+    full_name = Column(String(128), nullable=True)
     role = Column(String(64), nullable=False)
     department = Column(String(64), nullable=True)
     password_hash = Column(String(512), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
+    pending_approval = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime, nullable=False, default=_utc_now)
 
 

@@ -1,20 +1,35 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, KeyRound } from "lucide-react";
+import { ArrowRight, CheckCircle2, KeyRound, UserPlus } from "lucide-react";
 import { apiFetch, setAuth } from "../api";
 
 const SHOW_DEMO_HINT = import.meta.env.VITE_SHOW_DEMO_HINT === "true";
 
+const SIGNUP_ROLES = ["Viewer", "Operator", "Department Officer", "Admin"] as const;
+const DEPARTMENTS = [
+  "water_sanitation",
+  "roads_transport",
+  "fire_emergency",
+  "electrical_power",
+  "solid_waste",
+] as const;
+
 export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void }) {
   const navigate = useNavigate();
+  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [role, setRole] = useState<(typeof SIGNUP_ROLES)[number]>("Viewer");
+  const [department, setDepartment] = useState<(typeof DEPARTMENTS)[number]>("water_sanitation");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    setInfo("");
     setLoading(true);
     try {
       const res = await apiFetch<{ access_token: string; role: string; email: string }>(
@@ -27,6 +42,47 @@ export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void
       setAuth(res.access_token, res.role, res.email);
       onAuthChange?.();
       navigate("/live-ops");
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSignUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setLoading(true);
+    try {
+      const res = await apiFetch<{
+        status: "active" | "pending_approval";
+        access_token?: string;
+        role: string;
+        email: string;
+        full_name: string;
+        message?: string;
+      }>("/auth/signup", {
+        method: "POST",
+        body: JSON.stringify({
+          full_name: fullName,
+          email,
+          password,
+          role,
+          department: role === "Department Officer" ? department : undefined,
+        }),
+      });
+      if (res.status === "active" && res.access_token) {
+        setAuth(res.access_token, res.role, res.email);
+        onAuthChange?.();
+        navigate("/live-ops");
+      } else {
+        setInfo(
+          res.message ||
+            `Account requested for ${res.full_name} (${res.role}). Waiting for Admin approval.`
+        );
+        setPassword("");
+      }
     } catch (err) {
       setError(String(err));
     } finally {
@@ -118,43 +174,171 @@ export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void
             Normalize multilingual reports, group heuristic duplicates, cite municipal policy evidence, and route flagged cases to human review.
           </p>
 
-          {/* Pill JWT Sign-In Bar */}
-          <form
-            onSubmit={handleSignIn}
-            className="w-full max-w-xl mt-1 rounded-full bg-light-surface border border-light-outline-variant p-1 flex flex-wrap sm:flex-nowrap items-center gap-2 shadow-sm"
-          >
-            <KeyRound className="w-4 h-4 text-light-outline ml-3 shrink-0" />
-            <input
-              type="email"
-              placeholder="Staff email"
-              aria-label="Staff email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-              className="flex-1 min-w-[140px] border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
-            />
-            <input
-              type="password"
-              placeholder="Password"
-              aria-label="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              className="flex-1 min-w-[120px] border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
-            />
+          {/* Sign In / Create Account Switcher */}
+          <div className="inline-flex rounded-full bg-light-surface-container p-1 border border-light-outline-variant">
             <button
-              type="submit"
-              disabled={loading}
-              className="rounded-full bg-light-primary text-light-on-primary px-4 py-2 text-xs font-semibold hover:bg-light-secondary transition shrink-0 disabled:opacity-60"
+              type="button"
+              onClick={() => {
+                setMode("signin");
+                setError("");
+                setInfo("");
+              }}
+              className={`px-4 py-1 rounded-full text-xs font-semibold transition inline-flex items-center gap-1.5 ${
+                mode === "signin"
+                  ? "bg-light-secondary text-light-on-secondary shadow-sm"
+                  : "text-light-on-surface-variant hover:text-light-on-surface"
+              }`}
             >
-              {loading ? "Signing in..." : "Sign In"}
+              <KeyRound className="w-3.5 h-3.5" />
+              Sign In
             </button>
-          </form>
+            <button
+              type="button"
+              onClick={() => {
+                setMode("signup");
+                setError("");
+                setInfo("");
+              }}
+              className={`px-4 py-1 rounded-full text-xs font-semibold transition inline-flex items-center gap-1.5 ${
+                mode === "signup"
+                  ? "bg-light-secondary text-light-on-secondary shadow-sm"
+                  : "text-light-on-surface-variant hover:text-light-on-surface"
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Create Account
+            </button>
+          </div>
+
+          {mode === "signin" ? (
+            <form
+              onSubmit={handleSignIn}
+              className="w-full max-w-xl mt-1 rounded-full bg-light-surface border border-light-outline-variant p-1 flex flex-wrap sm:flex-nowrap items-center gap-2 shadow-sm"
+            >
+              <KeyRound className="w-4 h-4 text-light-outline ml-3 shrink-0" />
+              <input
+                type="email"
+                placeholder="Email (Viewer, Operator, Officer, Admin)"
+                aria-label="Email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                required
+                className="flex-1 min-w-[140px] border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
+              />
+              <input
+                type="password"
+                placeholder="Password"
+                aria-label="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+                className="flex-1 min-w-[120px] border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="rounded-full bg-light-primary text-light-on-primary px-4 py-2 text-xs font-semibold hover:bg-light-secondary transition shrink-0 disabled:opacity-60"
+              >
+                {loading ? "Signing in..." : "Sign In"}
+              </button>
+            </form>
+          ) : (
+            <form
+              onSubmit={handleSignUp}
+              className="w-full max-w-2xl mt-1 rounded-2xl bg-light-surface border border-light-outline-variant p-3 shadow-sm flex flex-col gap-2"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                <input
+                  type="text"
+                  placeholder="Full Name"
+                  aria-label="Full Name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  required
+                  className="input-field text-xs py-1.5"
+                />
+                <input
+                  type="email"
+                  placeholder="Email address"
+                  aria-label="Email address"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  required
+                  className="input-field text-xs py-1.5"
+                />
+                <input
+                  type="password"
+                  placeholder="Password (min 12 chars)"
+                  aria-label="Password (min 12 chars)"
+                  minLength={12}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  className="input-field text-xs py-1.5"
+                />
+                <select
+                  aria-label="Account role"
+                  value={role}
+                  onChange={(e) => setRole(e.target.value as (typeof SIGNUP_ROLES)[number])}
+                  className="input-field text-xs py-1.5"
+                >
+                  {SIGNUP_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r === "Viewer" ? "Viewer (Instant access)" : `${r} (Admin approval)`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {role === "Department Officer" && (
+                    <select
+                      aria-label="Department"
+                      value={department}
+                      onChange={(e) =>
+                        setDepartment(e.target.value as (typeof DEPARTMENTS)[number])
+                      }
+                      className="input-field text-xs py-1"
+                    >
+                      {DEPARTMENTS.map((d) => (
+                        <option key={d} value={d}>
+                          {d}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <span className="text-[11px] text-light-on-surface-variant">
+                    {role === "Viewer"
+                      ? "Viewers can sign in immediately after creating an account."
+                      : "Other roles require Admin approval before sign-in."}
+                  </span>
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="rounded-full bg-light-primary text-light-on-primary px-4 py-1.5 text-xs font-semibold hover:bg-light-secondary transition shrink-0 disabled:opacity-60"
+                >
+                  {loading
+                    ? "Creating..."
+                    : role === "Viewer"
+                      ? "Create Viewer Account"
+                      : `Request ${role} Account`}
+                </button>
+              </div>
+            </form>
+          )}
 
           {SHOW_DEMO_HINT && (
             <p className="text-[11px] text-light-on-surface-variant">
               Demo accounts enabled on the server via <code className="font-mono">ENABLE_DEMO_USERS=true</code>.
             </p>
+          )}
+
+          {info && (
+            <div className="text-xs text-success bg-success-bg border border-emerald-200 rounded-full px-4 py-1 inline-flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              {info}
+            </div>
           )}
 
           {error && (
