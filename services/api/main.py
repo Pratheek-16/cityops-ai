@@ -57,12 +57,14 @@ from services.common.events import EventPublisher
 from services.common.models import (
     Briefing,
     Incident,
+    IncidentEvent,
     PolicyDocument,
     SensitivePlace,
     SensorEvent,
     Ticket,
     User,
     Ward,
+    WorkOrder,
 )
 from services.common.redis_services import RedisLock, RedisRateLimiter
 from services.common.schemas import ComplaintCreate
@@ -85,6 +87,7 @@ from services.ingestion.kafka_client import (
 from services.normalizer.pipeline import NormalizerPipeline
 from services.workflow.checkpointing import create_postgres_checkpointer
 from services.workflow.graph import CityOpsWorkflowGraph
+from services.workflow.lifecycle import IllegalTransitionError, validate_transition
 from services.workflow.nodes.retrieve_policy import HybridPolicyRetriever
 
 logger = logging.getLogger(__name__)
@@ -953,6 +956,300 @@ def create_app(
                 }
                 for s in sensors_list
             ],
+        }
+
+    def _get_incident_for_action(
+        db: Session, incident_id: str, user: dict[str, Any]
+    ) -> Incident:
+        inc = (
+            db.query(Incident)
+            .filter(Incident.incident_id == incident_id)
+            .with_for_update()
+            .first()
+        )
+        if inc is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        if (
+            user.get("role") == "Department Officer"
+            and user.get("department")
+            and inc.department != user["department"]
+        ):
+            raise HTTPException(status_code=403, detail="Forbidden for another department.")
+        return inc
+
+    def _transition_incident(
+        db: Session,
+        inc: Incident,
+        *,
+        to_status: str,
+        actor: str,
+        event_type: str,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        from_status = inc.status
+        try:
+            validate_transition(from_status, to_status)
+        except IllegalTransitionError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        now = datetime.now(UTC).replace(tzinfo=None)
+        inc.status = to_status
+        if to_status == "assigned" and inc.first_response_at is None:
+            inc.first_response_at = now
+        if to_status == "resolved":
+            inc.resolved_at = now
+            if note:
+                inc.resolution_note = note
+        if to_status == "closed":
+            inc.closed_at = now
+        if to_status == "reopened":
+            inc.reopened_count = int(inc.reopened_count or 0) + 1
+        db.add(
+            IncidentEvent(
+                incident_id=inc.incident_id,
+                event_type=event_type,
+                actor=actor,
+                from_status=from_status,
+                to_status=to_status,
+                note=note,
+                created_at=now,
+            )
+        )
+        return {
+            "incident_id": inc.incident_id,
+            "from_status": from_status,
+            "status": to_status,
+            "reopened_count": inc.reopened_count,
+        }
+
+    @app.post("/incidents/{incident_id}/assign")
+    def assign_incident(
+        incident_id: str,
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        inc = _get_incident_for_action(db, incident_id, user)
+        assignee = str(payload.get("assignee", "")).strip()
+        if not assignee:
+            raise HTTPException(status_code=422, detail="assignee is required.")
+        eta_raw = payload.get("eta_at")
+        eta_at: datetime | None = None
+        if eta_raw:
+            try:
+                parsed = datetime.fromisoformat(str(eta_raw))
+                eta_at = parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid eta_at timestamp.") from exc
+        result = _transition_incident(
+            db,
+            inc,
+            to_status="assigned",
+            actor=user["sub"],
+            event_type="assigned",
+            note=f"Assigned to {assignee}",
+        )
+        inc.assignee = assignee
+        inc.eta_at = eta_at
+        db.add(
+            WorkOrder(
+                incident_id=inc.incident_id,
+                department=inc.department or "escalated",
+                assignee=assignee,
+                status="assigned",
+                eta_at=eta_at,
+            )
+        )
+        db.commit()
+        return {**result, "assignee": assignee, "eta_at": eta_at.isoformat() if eta_at else None}
+
+    @app.post("/incidents/{incident_id}/start")
+    def start_incident(
+        incident_id: str,
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        inc = _get_incident_for_action(db, incident_id, user)
+        result = _transition_incident(
+            db, inc, to_status="in_progress", actor=user["sub"], event_type="started"
+        )
+        wo = (
+            db.query(WorkOrder)
+            .filter(WorkOrder.incident_id == inc.incident_id)
+            .order_by(WorkOrder.created_at.desc())
+            .first()
+        )
+        if wo is not None:
+            wo.status = "in_progress"
+            wo.started_at = datetime.now(UTC).replace(tzinfo=None)
+        db.commit()
+        return result
+
+    @app.post("/incidents/{incident_id}/resolve")
+    def resolve_incident(
+        incident_id: str,
+        payload: dict[str, Any] | None = None,
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        inc = _get_incident_for_action(db, incident_id, user)
+        note = str((payload or {}).get("note", "")).strip() or None
+        result = _transition_incident(
+            db, inc, to_status="resolved", actor=user["sub"], event_type="resolved", note=note
+        )
+        wo = (
+            db.query(WorkOrder)
+            .filter(WorkOrder.incident_id == inc.incident_id)
+            .order_by(WorkOrder.created_at.desc())
+            .first()
+        )
+        if wo is not None:
+            wo.status = "completed"
+            wo.completed_at = datetime.now(UTC).replace(tzinfo=None)
+            wo.completion_note = note
+        db.commit()
+        return result
+
+    @app.post("/incidents/{incident_id}/close")
+    def close_incident(
+        incident_id: str,
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        inc = _get_incident_for_action(db, incident_id, user)
+        result = _transition_incident(
+            db, inc, to_status="closed", actor=user["sub"], event_type="closed"
+        )
+        db.commit()
+        return result
+
+    @app.post("/incidents/{incident_id}/reopen")
+    def reopen_incident(
+        incident_id: str,
+        payload: dict[str, Any] | None = None,
+        user: dict[str, Any] = Depends(require_roles("Admin", "Operator", "Department Officer")),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        inc = _get_incident_for_action(db, incident_id, user)
+        note = str((payload or {}).get("note", "")).strip() or None
+        result = _transition_incident(
+            db, inc, to_status="reopened", actor=user["sub"], event_type="reopened", note=note
+        )
+        db.commit()
+        return result
+
+    @app.get("/incidents/{incident_id}/timeline")
+    def get_incident_timeline(
+        incident_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        inc = db.get(Incident, incident_id)
+        if inc is None:
+            raise HTTPException(status_code=404, detail="Incident not found")
+        if (
+            user.get("role") == "Department Officer"
+            and user.get("department")
+            and inc.department != user["department"]
+        ):
+            raise HTTPException(status_code=403, detail="Forbidden for another department.")
+        events = (
+            db.query(IncidentEvent)
+            .filter(IncidentEvent.incident_id == incident_id)
+            .order_by(IncidentEvent.created_at.asc())
+            .all()
+        )
+        return [
+            {
+                "id": e.id,
+                "event_type": e.event_type,
+                "actor": e.actor,
+                "from_status": e.from_status,
+                "to_status": e.to_status,
+                "note": e.note,
+                "created_at": e.created_at.isoformat(),
+            }
+            for e in events
+        ]
+
+    @app.get("/work-orders")
+    def list_work_orders(
+        department: str | None = None,
+        status: str | None = None,
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> list[dict[str, Any]]:
+        q = db.query(WorkOrder)
+        if user.get("role") == "Department Officer" and user.get("department"):
+            q = q.filter(WorkOrder.department == user["department"])
+        elif department:
+            q = q.filter(WorkOrder.department == department)
+        if status:
+            q = q.filter(WorkOrder.status == status)
+        rows = q.order_by(WorkOrder.created_at.desc()).limit(200).all()
+        return [
+            {
+                "id": w.id,
+                "incident_id": w.incident_id,
+                "department": w.department,
+                "assignee": w.assignee,
+                "status": w.status,
+                "eta_at": w.eta_at.isoformat() if w.eta_at else None,
+                "started_at": w.started_at.isoformat() if w.started_at else None,
+                "completed_at": w.completed_at.isoformat() if w.completed_at else None,
+                "completion_note": w.completion_note,
+            }
+            for w in rows
+        ]
+
+    @app.get("/analytics/lifecycle")
+    def get_lifecycle_analytics(
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        q = db.query(Incident)
+        if user.get("role") == "Department Officer" and user.get("department"):
+            q = q.filter(Incident.department == user["department"])
+        rows = q.all()
+        resolved = [r for r in rows if r.resolved_at is not None]
+        reopened = [r for r in rows if int(r.reopened_count or 0) > 0]
+        mttr_hours = (
+            round(
+                sum((r.resolved_at - r.created_at).total_seconds() / 3600.0 for r in resolved)
+                / len(resolved),
+                2,
+            )
+            if resolved
+            else 0.0
+        )
+        frt_rows = [r for r in rows if r.first_response_at is not None]
+        frt_hours = (
+            round(
+                sum((r.first_response_at - r.created_at).total_seconds() / 3600.0 for r in frt_rows)
+                / len(frt_rows),
+                2,
+            )
+            if frt_rows
+            else 0.0
+        )
+        sla_total = 0
+        sla_met = 0
+        now = datetime.now(UTC).replace(tzinfo=None)
+        for r in rows:
+            if r.sla_due_at is None:
+                continue
+            sla_total += 1
+            if r.resolved_at is not None:
+                if r.resolved_at <= r.sla_due_at:
+                    sla_met += 1
+            elif now <= r.sla_due_at:
+                sla_met += 1
+        return {
+            "total_incidents": len(rows),
+            "resolved_or_reopened_count": len(resolved),
+            "mean_time_to_resolve_hours": mttr_hours,
+            "mean_first_response_hours": frt_hours,
+            "sla_compliance_pct": round(100.0 * sla_met / sla_total, 2) if sla_total else 100.0,
+            "reopen_rate_pct": round(100.0 * len(reopened) / len(rows), 2) if rows else 0.0,
         }
 
     @app.get("/tickets")

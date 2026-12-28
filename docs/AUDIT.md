@@ -212,6 +212,16 @@ production implementation.
 | 2.3 | PostGIS GiST prefilter (`&& ST_Expand`) + SRID 4326 check | Implemented in `services/workflow/nodes/geo_enrich.py` (20k-row `EXPLAIN` verification pending live PostGIS) |
 | 2.4 | `mypy services` clean & in CI | Open (`mypy` added to `[project.optional-dependencies] dev`; not installed locally) |
 
+## Round-3 Phase 3: Incident Lifecycle & Work Orders
+
+| Item | Requirement | Status |
+|---|---|---|
+| 3.1 | State machine (`services/workflow/lifecycle.py`), Alembic `0008_incident_lifecycle.py`, `incident_events`, `work_orders` | Fixed (`tests/test_r3_phase3_lifecycle.py` passing) |
+| 3.2 | Lifecycle API (`/assign`, `/start`, `/resolve`, `/close`, `/reopen`, `/timeline`, `/work-orders`) with Department Officer scoping & 409 on illegal transitions | Partially fixed (all core endpoints & RBAC passing; completion photo upload/EXIF stripping remains open) |
+| 3.3 | Outbound HMAC-SHA256 webhooks with SSRF protection & inbound callback | Open |
+| 3.4 | Automatic reopen on duplicate match inside `REOPEN_WINDOW_HOURS` & `recurrence_of` | Open (manual `/reopen` works) |
+| 3.5 | Lifecycle analytics (`GET /analytics/lifecycle`) & advisory-locked auto-close | Partially fixed (`GET /analytics/lifecycle` returning MTTR, FRT, SLA compliance %, reopen rate passing; auto-close scheduler job remains open) |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |

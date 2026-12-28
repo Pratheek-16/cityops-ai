@@ -90,6 +90,15 @@ class Incident(Base):
     priority_reasons = Column(JSON, nullable=False, default=list)
     cited_policy = Column(JSON, nullable=True)
     sla_due_at = Column(DateTime, nullable=True)
+    assigned_team = Column(String(128), nullable=True)
+    assignee = Column(String(128), nullable=True)
+    eta_at = Column(DateTime, nullable=True)
+    first_response_at = Column(DateTime, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    resolution_note = Column(Text, nullable=True)
+    reopened_count = Column(Integer, nullable=False, default=0)
+    recurrence_of = Column(String(36), nullable=True, index=True)
     created_at = Column(DateTime, nullable=False, default=_utc_now)
     updated_at = Column(DateTime, nullable=False, default=_utc_now, onupdate=_utc_now)
 
@@ -174,6 +183,39 @@ class Briefing(Base):
     pdf_path = Column(String(256), nullable=True)
     fact_check_passed = Column(Boolean, nullable=False, default=False)
     metrics_snapshot = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, nullable=False, default=_utc_now)
+
+
+class IncidentEvent(Base):
+    """Append-only lifecycle timeline event for an incident (R3 3.1)."""
+
+    __tablename__ = "incident_events"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    incident_id = Column(String(36), ForeignKey("incidents.incident_id"), nullable=False, index=True)
+    event_type = Column(String(64), nullable=False)
+    actor = Column(String(255), nullable=False)
+    from_status = Column(String(32), nullable=True)
+    to_status = Column(String(32), nullable=True)
+    note = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utc_now, index=True)
+
+
+class WorkOrder(Base):
+    """Department work order tied to an incident (R3 3.1)."""
+
+    __tablename__ = "work_orders"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    incident_id = Column(String(36), ForeignKey("incidents.incident_id"), nullable=False, index=True)
+    department = Column(String(64), nullable=False, index=True)
+    assignee = Column(String(128), nullable=True)
+    status = Column(String(32), nullable=False, default="assigned", index=True)
+    eta_at = Column(DateTime, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    completed_at = Column(DateTime, nullable=True)
+    completion_note = Column(Text, nullable=True)
+    completion_asset_id = Column(String(128), nullable=True)
     created_at = Column(DateTime, nullable=False, default=_utc_now)
 
 
