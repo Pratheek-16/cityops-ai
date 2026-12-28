@@ -154,11 +154,26 @@ services:
       - embedding_cache:/opt/huggingface
     restart: "no"
 
+  create-admin:
+    profiles: ["bootstrap"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: ["python", "-m", "services.cli", "create-user", "--email", "${ADMIN_EMAIL:-admin@cityops.local}", "--role", "Admin"]
+    stdin_open: true
+    tty: true
+    environment:
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-cityops}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-cityops}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: "no"
+
   api:
     build:
       context: ..
       dockerfile: Dockerfile
-    command: ["uvicorn", "services.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
+    command: ["uvicorn", "services.api.main:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=172.28.0.10"]
     environment:
       APP_ENV: ${APP_ENV:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -168,6 +183,9 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: redpanda:9092
       INTERNAL_WORKER_TOKEN: ${INTERNAL_WORKER_TOKEN:?Set INTERNAL_WORKER_TOKEN in .env}
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.28.0.10}
+      WORKER_THREADS: ${WORKER_THREADS:-8}
+      ENABLE_DEMO_USERS: ${ENABLE_DEMO_USERS:-false}
       LLM_PROVIDER: ${LLM_PROVIDER:-anthropic}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-claude-haiku-5-5}
@@ -184,7 +202,11 @@ services:
       LANGFUSE_HOST: http://langfuse:3000
     ports:
       - "127.0.0.1:8000:8000"
+    networks:
+      - default
+      - cityops_net
     depends_on:
+      migrate:
       migrate:
         condition: service_completed_successfully
       seed:
@@ -232,6 +254,10 @@ services:
         VITE_API_BASE: /api
     ports:
       - "127.0.0.1:8080:80"
+    networks:
+      default:
+      cityops_net:
+        ipv4_address: 172.28.0.10
     depends_on:
       api:
         condition: service_healthy
@@ -293,3 +319,10 @@ volumes:
   embedding_cache:
   prometheus_data:
   grafana_data:
+
+networks:
+  cityops_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24

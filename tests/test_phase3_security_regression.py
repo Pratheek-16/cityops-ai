@@ -60,7 +60,18 @@ def test_s1_websocket_requires_token(tmp_path: Path) -> None:
             "/auth/login",
             json={"email": "viewer@cityops.local", "password": "viewer-dev-password"},
         ).json()["access_token"]
-        with client.websocket_connect(f"/ws/live?token={tok}"):
+        # R3 1.6: JWT in query string rejected; use one-time ticket
+        with (
+            pytest.raises(WebSocketDisconnect),
+            client.websocket_connect(f"/ws/live?token={tok}"),
+        ):
+            pass
+        ticket = client.post(
+            "/auth/ws-ticket",
+            json={"audience": "staff"},
+            headers={"Authorization": f"Bearer {tok}"},
+        ).json()["ticket"]
+        with client.websocket_connect(f"/ws/live?ticket={ticket}"):
             pass
 
 

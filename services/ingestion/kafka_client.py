@@ -3,8 +3,10 @@
 import hashlib
 import json
 import logging
+import threading
 from typing import Any
 
+from prometheus_client import Counter
 from pydantic import ValidationError
 
 from services.common.config import get_settings
@@ -13,6 +15,16 @@ from services.common.schemas import ComplaintCreate
 from services.normalizer.pii import mask_pii
 
 logger = logging.getLogger(__name__)
+
+KAFKA_DELIVERY_FAILURES = Counter(
+    "cityops_kafka_delivery_failures_total",
+    "Total Kafka/Redpanda delivery failures",
+    ["topic"],
+)
+
+
+class DeliveryError(RuntimeError):
+    """Raised when a Kafka/Redpanda message fails delivery or times out."""
 
 
 class KafkaEventPublisher:
@@ -33,25 +45,62 @@ class KafkaEventPublisher:
                 }
             )
         self.producer = producer
-        self._delivery_errors: list[str] = []
 
-    def _on_delivery(self, error: Any, message: Any) -> None:
+    def _on_telemetry_delivery(self, error: Any, message: Any) -> None:
         if error is not None:
-            msg = f"Kafka delivery failed for topic {message.topic()!r}: {error}"
-            logger.error(msg)
-            self._delivery_errors.append(msg)
+            topic = message.topic() if message is not None else "unknown"
+            KAFKA_DELIVERY_FAILURES.labels(topic=topic).inc()
+            logger.error("Telemetry Kafka delivery failed for topic %r: %s", topic, error)
 
-    def publish(self, topic: str, payload: dict[str, Any]) -> None:
+    def publish_confirmed(
+        self,
+        topic: str,
+        payload: dict[str, Any],
+        timeout_seconds: float = 3.0,
+    ) -> None:
+        """Publish and block until THIS specific message's broker callback fires (R3 1.2)."""
+        done = threading.Event()
+        outcome: dict[str, Any] = {"error": None}
+
+        def _on_done(error: Any, _message: Any) -> None:
+            outcome["error"] = error
+            done.set()
+
         self.producer.produce(
             topic,
             json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-            callback=self._on_delivery,
+            callback=_on_done,
         )
-        # Non-blocking callback servicing; full flush happens on shutdown (N6)
+        deadline = threading.Event()
+        waited = 0.0
+        step = 0.05
+        while not done.is_set() and waited < timeout_seconds:
+            remaining = max(0.0, timeout_seconds - waited)
+            self.producer.poll(min(step, remaining))
+            if done.is_set():
+                break
+            waited += step
+        _ = deadline
+
+        if not done.is_set():
+            KAFKA_DELIVERY_FAILURES.labels(topic=topic).inc()
+            raise DeliveryError(
+                f"Kafka delivery timed out after {timeout_seconds}s for topic {topic!r}."
+            )
+        if outcome["error"] is not None:
+            KAFKA_DELIVERY_FAILURES.labels(topic=topic).inc()
+            raise DeliveryError(
+                f"Kafka delivery failed for topic {topic!r}: {outcome['error']}"
+            )
+
+    def publish(self, topic: str, payload: dict[str, Any]) -> None:
+        """Non-blocking publish for optional telemetry events; records failures via Prometheus."""
+        self.producer.produce(
+            topic,
+            json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            callback=self._on_telemetry_delivery,
+        )
         self.producer.poll(0)
-        if self._delivery_errors:
-            err = self._delivery_errors.pop(0)
-            raise RuntimeError(err)
 
     def close(self) -> None:
         if self.producer.flush(10.0):
@@ -65,12 +114,18 @@ class ComplaintIngestor:
         self.settings = get_settings()
         self.publisher = publisher or KafkaEventPublisher()
 
+    def _publish_durable(self, topic: str, payload: dict[str, Any]) -> None:
+        if hasattr(self.publisher, "publish_confirmed"):
+            self.publisher.publish_confirmed(topic, payload)
+        else:
+            self.publisher.publish(topic, payload)
+
     def ingest(self, raw_payload: dict[str, Any]) -> dict[str, Any]:
         try:
             complaint = ComplaintCreate.model_validate(raw_payload)
         except ValidationError as exc:
             raw_text = str(raw_payload.get("text", ""))
-            self.publisher.publish(
+            self._publish_durable(
                 self.settings.kafka_topic_dlq,
                 {
                     "error_type": "ValidationError",
@@ -89,7 +144,7 @@ class ComplaintIngestor:
                 separators=(",", ":"),
             ).encode("utf-8")
         ).hexdigest()
-        self.publisher.publish(
+        self._publish_durable(
             self.settings.kafka_topic_complaints_raw,
             {"message_id": message_id, "complaint": complaint_message},
         )

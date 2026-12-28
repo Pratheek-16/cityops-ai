@@ -11,17 +11,19 @@ interface PolicyItem {
   version: string;
 }
 
-const DEMO_USERS = [
-  { role: "Admin", email: "admin@cityops.local", password: "admin-dev-password", perms: "Full access, policy upload, import, reviews" },
-  { role: "Operator", email: "operator@cityops.local", password: "operator-dev-password", perms: "Approve/edit reviews, generate briefings" },
-  { role: "Officer", email: "officer@cityops.local", password: "officer-dev-password", perms: "Department queues & SLA view" },
-  { role: "Viewer", email: "viewer@cityops.local", password: "viewer-dev-password", perms: "Read-only dashboard access" },
+const SHOW_DEMO_HINT = import.meta.env.VITE_SHOW_DEMO_HINT === "true";
+
+const ROLE_DESCRIPTIONS = [
+  { role: "Admin", perms: "Full access, policy upload, import, reviews" },
+  { role: "Operator", perms: "Approve/edit reviews, generate briefings" },
+  { role: "Department Officer", perms: "Department queues & SLA view" },
+  { role: "Viewer", perms: "Read-only dashboard access" },
 ];
 
 export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
   const [authInfo, setAuthInfo] = useState({ signedIn: Boolean(getToken()), ...getAuthMeta() });
-  const [email, setEmail] = useState("admin@cityops.local");
-  const [password, setPassword] = useState("admin-dev-password");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [showPass, setShowPass] = useState(false);
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
   const [msg, setMsg] = useState("");
@@ -165,40 +167,31 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
           </form>
         </div>
 
-        {/* Demo Accounts */}
+        {/* RBAC Roles Overview */}
         <div className="civic-card p-5 space-y-3">
           <div className="flex items-center gap-2">
             <Shield className="w-4 h-4 text-light-primary" />
-            <div className="font-semibold text-sm text-light-on-surface">Demo role accounts</div>
+            <div className="font-semibold text-sm text-light-on-surface">Staff RBAC roles</div>
           </div>
           <div className="space-y-2">
-            {DEMO_USERS.map((u) => (
+            {ROLE_DESCRIPTIONS.map((u) => (
               <div
-                key={u.email}
+                key={u.role}
                 className="civic-well p-3 flex items-center justify-between gap-2 text-xs bg-light-surface"
               >
                 <div>
-                  <div className="font-semibold text-light-on-surface">
-                    {u.role}{" "}
-                    <span className="text-light-on-surface-variant font-mono font-normal">
-                      • {u.email}
-                    </span>
-                  </div>
+                  <div className="font-semibold text-light-on-surface">{u.role}</div>
                   <div className="text-[11px] text-light-on-surface-variant">{u.perms}</div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEmail(u.email);
-                    setPassword(u.password);
-                  }}
-                  className="btn-ghost px-3 py-1 text-[11px]"
-                >
-                  Use
-                </button>
               </div>
             ))}
           </div>
+          {SHOW_DEMO_HINT && (
+            <div className="text-[11px] text-light-on-surface-variant bg-light-surface-container rounded-xl px-3 py-2">
+              Demo users are provisioned only when <code className="font-mono">ENABLE_DEMO_USERS=true</code>.
+              Credentials are never embedded in the frontend.
+            </div>
+          )}
         </div>
       </div>
 

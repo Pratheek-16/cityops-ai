@@ -3,6 +3,24 @@
 import hashlib
 import time
 from collections import deque
+from typing import Any
+
+from services.common.config import get_settings
+
+
+def resolve_client_ip(request: Any) -> str:
+    """Resolve client IP, trusting X-Forwarded-For only from configured proxy IPs (R3 1.3)."""
+    peer = request.client.host if request.client else "unknown"
+    trusted = {
+        ip.strip()
+        for ip in get_settings().trusted_proxy_ips.split(",")
+        if ip.strip()
+    }
+    if peer in trusted:
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            return xff.split(",")[0].strip() or peer
+    return peer
 
 
 class SlidingWindowRateLimiter:

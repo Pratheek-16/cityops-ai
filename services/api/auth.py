@@ -29,18 +29,7 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 ROLES = ("Admin", "Operator", "Department Officer", "Viewer")
 DEFAULT_INSECURE_SECRET = "change-me-in-production-super-secret-key"
-
-# Demo users (only permitted outside production; never use in APP_ENV=production)
-DEMO_USERS: dict[str, dict[str, str]] = {
-    "admin@cityops.local": {"role": "Admin", "password": "admin-dev-password"},
-    "operator@cityops.local": {"role": "Operator", "password": "operator-dev-password"},
-    "officer@cityops.local": {
-        "role": "Department Officer",
-        "password": "officer-dev-password",
-        "department": "water_sanitation",
-    },
-    "viewer@cityops.local": {"role": "Viewer", "password": "viewer-dev-password"},
-}
+MIN_PASSWORD_LENGTH = 12
 
 security = HTTPBearer(auto_error=False)
 
@@ -56,6 +45,15 @@ class TokenResponse(BaseModel):
     role: str
     email: str
     department: str | None = None
+
+
+def validate_demo_users_for_env() -> None:
+    """Refuse to start if ENABLE_DEMO_USERS=true in production (R3 1.1)."""
+    settings = get_settings()
+    if settings.app_env.lower() == "production" and settings.enable_demo_users:
+        raise RuntimeError(
+            "ENABLE_DEMO_USERS=true is forbidden when APP_ENV=production."
+        )
 
 
 def validate_jwt_secret_for_env() -> None:

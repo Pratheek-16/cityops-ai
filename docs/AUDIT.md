@@ -192,6 +192,17 @@ production implementation.
 | CI-1 | Add `ruff check .` to the unit-test CI job | Complete (`.github/workflows/ci.yml`) |
 | CI-2 | Add real-stack `integration` job with PostGIS, Redis, Qdrant `v1.15.5`, and Redpanda service containers | Complete (YAML added & validated; live run pending GitHub push) |
 
+## Round-3 Phase 1: Safety Fixes (1.1–1.6)
+
+| Item | Requirement | Status |
+|---|---|---|
+| 1.1 | Staff user provisioning CLI, `ENABLE_DEMO_USERS` (default false, forbidden in prod), remove `DEMO_USERS` dict & frontend passwords, `/ready` `admin_user` status | Fixed (`services/cli.py`, `Makefile` `create-admin`, `bootstrap` compose profile, `frontend/src` cleaned, stale `frontend/dist` removed; `tests/test_r3_phase1_1_auth_provisioning.py` passing) |
+| 1.2 | Per-message confirmed Kafka delivery (`publish_confirmed`), 503 + `Retry-After` on failure, isolated callbacks, Prometheus failure counter | Fixed (`services/ingestion/kafka_client.py`, `dispatch.py`, `main.py`; `tests/test_r3_phase1_safety.py` passing) |
+| 1.3 | Trusted proxy handling (`TRUSTED_PROXY_IPS`, fixed-subnet compose network, `resolve_client_ip`) | Fixed (`services/api/security.py`, `Dockerfile`, `infra/docker-compose.yml`; unit test passing) |
+| 1.4 | Qdrant backfill CLI (`reindex-complaints`) for `reported_at_epoch` | Fixed (`services/cli.py`; in-memory backfill test passing; live Qdrant verification pending Phase 2 CI) |
+| 1.5 | Bounded `anyio` thread offloading for blocking work on event loop (G3) | Open (config `WORKER_THREADS` added; threadpool wrapper & concurrency test pending) |
+| 1.6 | One-time Redis WebSocket tickets (`POST /auth/ws-ticket`) & reject JWT in query string | Fixed (`services/api/main.py`, `frontend/src/api.ts`, `LiveOperationsPage.tsx`; tests passing) |
+
 ## Phase 6: Documentation
 
 | Item | Audit requirement | Status |

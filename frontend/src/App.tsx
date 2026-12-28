@@ -37,32 +37,7 @@ const NAV = [
   { to: "/import", label: "Import Data", icon: Upload },
 ];
 
-const DEMO_ACCOUNTS = [
-  {
-    role: "Admin",
-    email: "admin@cityops.local",
-    password: "admin-dev-password",
-    style: "bg-light-primary-container text-light-on-primary-container border-light-primary/25",
-  },
-  {
-    role: "Operator",
-    email: "operator@cityops.local",
-    password: "operator-dev-password",
-    style: "bg-success-bg text-success border-emerald-200",
-  },
-  {
-    role: "Officer",
-    email: "officer@cityops.local",
-    password: "officer-dev-password",
-    style: "bg-warning-bg text-warning border-amber-200",
-  },
-  {
-    role: "Viewer",
-    email: "viewer@cityops.local",
-    password: "viewer-dev-password",
-    style: "bg-p4-bg text-p4-text border-p4-border",
-  },
-];
+const SHOW_DEMO_HINT = import.meta.env.VITE_SHOW_DEMO_HINT === "true";
 
 function BrandMark() {
   return (
@@ -74,8 +49,8 @@ function BrandMark() {
 }
 
 function LoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: () => void }) {
-  const [email, setEmail] = useState("admin@cityops.local");
-  const [password, setPassword] = useState("admin-dev-password");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
 
@@ -126,27 +101,12 @@ function LoginModal({ onClose, onSuccess }: { onClose: () => void; onSuccess: ()
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="text-[11px] font-semibold text-light-on-surface-variant">
-              Quick-fill demo role
+          {SHOW_DEMO_HINT && (
+            <div className="text-[11px] text-light-on-surface-variant bg-light-surface-container rounded-xl px-3 py-2">
+              Demo accounts are enabled via <code className="font-mono">ENABLE_DEMO_USERS=true</code>.
+              Use the credentials printed by the seed command (no passwords are stored in the UI).
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {DEMO_ACCOUNTS.map((acc) => (
-                <button
-                  key={acc.email}
-                  type="button"
-                  onClick={() => {
-                    setEmail(acc.email);
-                    setPassword(acc.password);
-                  }}
-                  className={`text-left px-3 py-2 rounded-xl border text-xs transition duration-150 hover:opacity-90 ${acc.style}`}
-                >
-                  <div className="font-semibold">{acc.role}</div>
-                  <div className="text-[10px] opacity-80 truncate font-mono">{acc.email}</div>
-                </button>
-              ))}
-            </div>
-          </div>
+          )}
 
           <form onSubmit={submit} className="space-y-3">
             <div>

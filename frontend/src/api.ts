@@ -45,13 +45,20 @@ export async function apiFetch<T>(path: string, init: RequestInit = {}): Promise
   return resp.json() as Promise<T>;
 }
 
-export function buildWebSocketUrl(token: string | null = getToken()): string {
+export async function fetchWebSocketTicket(audience: "staff" | "citizen" = "staff"): Promise<string> {
+  const res = await apiFetch<{ ticket: string }>("/auth/ws-ticket", {
+    method: "POST",
+    body: JSON.stringify({ audience }),
+  });
+  return res.ticket;
+}
+
+export function buildWebSocketUrl(ticket: string): string {
   const base = API_BASE.startsWith("http")
     ? API_BASE
     : `${window.location.origin}${API_BASE.startsWith("/") ? "" : "/"}${API_BASE}`;
   const wsBase = base.replace(/^http/, "ws").replace(/\/+$/, "");
-  const url = `${wsBase}/ws/live`;
-  return token ? `${url}?token=${encodeURIComponent(token)}` : url;
+  return `${wsBase}/ws/live?ticket=${encodeURIComponent(ticket)}`;
 }
 
 export const WS_URL = API_BASE.replace(/^http/, "ws") + "/ws/live";

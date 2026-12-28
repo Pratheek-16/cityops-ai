@@ -10,7 +10,7 @@ import {
   Radio,
   ShieldAlert,
 } from "lucide-react";
-import { apiFetch, buildWebSocketUrl, getToken } from "../api";
+import { apiFetch, buildWebSocketUrl, fetchWebSocketTicket, getToken } from "../api";
 import { OperationsMap } from "../components/OperationsMap";
 import type { Incident, SensitivePlace, SensorReading } from "../types";
 
@@ -74,15 +74,16 @@ export function LiveOperationsPage() {
     let cancelled = false;
     let attempt = 0;
 
-    const connect = () => {
+    const connect = async () => {
       if (cancelled) return;
-      const token = getToken();
-      if (!token) {
+      if (!getToken()) {
         setWsConnected(false);
         return;
       }
       try {
-        ws = new WebSocket(buildWebSocketUrl(token));
+        const ticket = await fetchWebSocketTicket("staff");
+        if (cancelled) return;
+        ws = new WebSocket(buildWebSocketUrl(ticket));
         ws.onopen = () => {
           attempt = 0;
           setWsConnected(true);

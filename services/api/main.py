@@ -31,21 +31,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, generate_latest
 from pydantic import BaseModel
-from sqlalchemy import text
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session
 
 from services.api.auth import (
-    DEMO_USERS,
     LoginRequest,
     TokenResponse,
     create_access_token,
-    decode_token,
     get_current_user,
     require_roles,
+    validate_demo_users_for_env,
     validate_jwt_secret_for_env,
     verify_password,
 )
-from services.api.security import SlidingWindowRateLimiter, SpamDetector
+from services.api.security import (
+    SlidingWindowRateLimiter,
+    SpamDetector,
+    resolve_client_ip,
+)
 from services.briefing.graph import run_briefing_graph
 from services.common.config import get_settings
 from services.common.database import get_session_factory
@@ -74,7 +77,11 @@ from services.ingestion.file_import import (
     infer_mapping,
     parse_upload,
 )
-from services.ingestion.kafka_client import ComplaintIngestor, KafkaEventPublisher
+from services.ingestion.kafka_client import (
+    ComplaintIngestor,
+    DeliveryError,
+    KafkaEventPublisher,
+)
 from services.normalizer.pipeline import NormalizerPipeline
 from services.workflow.checkpointing import create_postgres_checkpointer
 from services.workflow.graph import CityOpsWorkflowGraph
@@ -262,6 +269,7 @@ def create_app(
     """Create the API with production adapters or explicitly injected test adapters."""
     settings = get_settings()
     validate_jwt_secret_for_env()
+    validate_demo_users_for_env()
     db_url = database_url or settings.database_url
     app = FastAPI(
         title="CityOps AI API",
@@ -307,6 +315,17 @@ def create_app(
 
     with session_factory() as s:
         policy_rows = s.query(PolicyDocument).all()
+        if settings.app_env.lower() == "production":
+            active_admins = (
+                s.query(User)
+                .filter(User.role == "Admin", User.is_active.is_(True))
+                .count()
+            )
+            if active_admins == 0:
+                logger.error(
+                    "No active Admin user exists in the database. "
+                    "Run `python -m services.cli create-user --email ... --role Admin`."
+                )
         policies = [
             {
                 "policy_id": p.policy_id,
@@ -541,6 +560,11 @@ def create_app(
                 db.execute(text("SELECT 1"))
                 ward_count = db.query(Ward).count()
                 policy_count = db.query(PolicyDocument).count()
+                admin_count = (
+                    db.query(User)
+                    .filter(User.role == "Admin", User.is_active.is_(True))
+                    .count()
+                )
             await redis_async_client.ping()
             if hasattr(vector_store, "client"):
                 vector_store.client.get_collections()
@@ -563,6 +587,7 @@ def create_app(
             "status": "ready",
             "database": "ok",
             "reference_data": f"wards={ward_count},policies={policy_count}",
+            "admin_user": "present" if admin_count > 0 else "missing",
             "redis": "ok",
             "qdrant": "ok" if hasattr(vector_store, "client") else "injected",
             "kafka": "ok" if getattr(broker, "producer", None) is not None else "injected",
@@ -578,37 +603,22 @@ def create_app(
         request: Request,
         db: Session = Depends(get_db),
     ) -> TokenResponse:
-        client_host = request.client.host if request.client else "unknown"
+        client_host = resolve_client_ip(request)
         if not login_limiter.allow(client_host):
             raise HTTPException(status_code=429, detail="Too many login attempts.")
-        db_user = db.get(User, req.email)
-        if db_user is not None:
-            if not db_user.is_active or not verify_password(req.password, db_user.password_hash):
-                raise HTTPException(status_code=401, detail="Invalid credentials")
-            token = create_access_token(
-                db_user.email, db_user.role, department=db_user.department
-            )
-            return TokenResponse(
-                access_token=token,
-                role=db_user.role,
-                email=db_user.email,
-                department=db_user.department,
-            )
-        if settings.app_env.lower() == "production":
-            raise HTTPException(
-                status_code=403,
-                detail="Demo login is disabled in production.",
-            )
-        user = DEMO_USERS.get(req.email)
-        if not user or not hmac.compare_digest(user["password"], req.password):
+        db_user = db.get(User, req.email.strip().lower())
+        if db_user is None or not db_user.is_active or not verify_password(
+            req.password, db_user.password_hash
+        ):
             raise HTTPException(status_code=401, detail="Invalid credentials")
-        dept = user.get("department")
-        token = create_access_token(req.email, user["role"], department=dept)
+        token = create_access_token(
+            db_user.email, db_user.role, department=db_user.department
+        )
         return TokenResponse(
             access_token=token,
-            role=user["role"],
-            email=req.email,
-            department=dept,
+            role=db_user.role,
+            email=db_user.email,
+            department=db_user.department,
         )
 
     @app.get("/auth/me")
@@ -624,7 +634,7 @@ def create_app(
         payload: ComplaintCreate,
         request: Request,
     ) -> dict[str, Any]:
-        client_host = request.client.host if request.client else "unknown"
+        client_host = resolve_client_ip(request)
         if not rate_limiter.allow(
             client_host,
             limit=settings.rate_limit_per_minute,
@@ -633,7 +643,15 @@ def create_app(
             raise HTTPException(status_code=429, detail="Complaint submission rate limit exceeded.")
         if spam_detector.is_spam(payload.text, client_key=client_host):
             raise HTTPException(status_code=429, detail="Repeated spam complaint blocked.")
-        result = complaint_ingestor.ingest(payload.model_dump(mode="json"))
+        try:
+            result = complaint_ingestor.ingest(payload.model_dump(mode="json"))
+        except DeliveryError as exc:
+            logger.error("Complaint broker delivery failed: %s", exc)
+            raise HTTPException(
+                status_code=503,
+                detail="Message broker unavailable; please retry.",
+                headers={"Retry-After": "5"},
+            ) from exc
         if result["status"] != "published":
             raise HTTPException(status_code=422, detail=result.get("error", "Invalid complaint."))
         return {
@@ -971,6 +989,107 @@ def create_app(
             }
             for r in rows
         ]
+
+    @app.get("/analytics/summary")
+    def get_analytics_summary(
+        days: int = Query(default=30, ge=7, le=90),
+        user: dict[str, Any] = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        ticket_filters = []
+        incident_filters = []
+        if user.get("role") == "Department Officer" and user.get("department"):
+            ticket_filters.append(Ticket.department == user["department"])
+            incident_filters.append(Incident.department == user["department"])
+
+        def grouped_counts(model: Any, column: Any, filters: list[Any]) -> list[dict[str, Any]]:
+            group_key = func.coalesce(column, "unknown")
+            rows = (
+                db.query(group_key, func.count())
+                .select_from(model)
+                .filter(*filters)
+                .group_by(group_key)
+                .order_by(func.count().desc(), group_key.asc())
+                .all()
+            )
+            return [{"name": str(name), "count": int(count)} for name, count in rows]
+
+        ticket_count = db.query(func.count(Ticket.ticket_id)).filter(*ticket_filters).scalar() or 0
+        incident_count = (
+            db.query(func.count(Incident.incident_id)).filter(*incident_filters).scalar() or 0
+        )
+        pending_reviews = (
+            db.query(func.count(Ticket.ticket_id))
+            .filter(
+                *ticket_filters,
+                Ticket.needs_human.is_(True),
+                Ticket.human_decision.is_(None),
+            )
+            .scalar()
+            or 0
+        )
+        unresolved_incidents = (
+            db.query(func.count(Incident.incident_id))
+            .filter(*incident_filters, Incident.status != "resolved")
+            .scalar()
+            or 0
+        )
+        p1_incidents = (
+            db.query(func.count(Incident.incident_id))
+            .filter(*incident_filters, Incident.priority == "P1")
+            .scalar()
+            or 0
+        )
+
+        today = datetime.now(UTC).date()
+        first_day = today - timedelta(days=days - 1)
+        cutoff = datetime.combine(first_day, datetime.min.time())
+        ticket_day = func.date(Ticket.reported_at)
+        ticket_daily_rows = (
+            db.query(ticket_day, func.count(Ticket.ticket_id))
+            .filter(*ticket_filters, Ticket.reported_at >= cutoff)
+            .group_by(ticket_day)
+            .all()
+        )
+        incident_day = func.date(Incident.created_at)
+        incident_daily_rows = (
+            db.query(incident_day, func.count(Incident.incident_id))
+            .filter(*incident_filters, Incident.created_at >= cutoff)
+            .group_by(incident_day)
+            .all()
+        )
+        ticket_daily_counts = {str(day): int(count) for day, count in ticket_daily_rows}
+        incident_daily_counts = {str(day): int(count) for day, count in incident_daily_rows}
+        daily_activity = [
+            {
+                "name": (first_day + timedelta(days=offset)).isoformat(),
+                "tickets": ticket_daily_counts.get(
+                    (first_day + timedelta(days=offset)).isoformat(),
+                    0,
+                ),
+                "incidents": incident_daily_counts.get(
+                    (first_day + timedelta(days=offset)).isoformat(),
+                    0,
+                ),
+            }
+            for offset in range(days)
+        ]
+
+        return {
+            "ticket_count": int(ticket_count),
+            "incident_count": int(incident_count),
+            "pending_reviews": int(pending_reviews),
+            "unresolved_incidents": int(unresolved_incidents),
+            "p1_incidents": int(p1_incidents),
+            "daily_activity": daily_activity,
+            "by_language": grouped_counts(Ticket, Ticket.detected_language, ticket_filters),
+            "by_category": grouped_counts(Ticket, Ticket.category, ticket_filters),
+            "by_ward": grouped_counts(Ticket, Ticket.ward_id, ticket_filters),
+            "by_channel": grouped_counts(Ticket, Ticket.source, ticket_filters),
+            "by_priority": grouped_counts(Incident, Incident.priority, incident_filters),
+            "by_status": grouped_counts(Incident, Incident.status, incident_filters),
+            "by_department": grouped_counts(Incident, Incident.department, incident_filters),
+        }
 
     @app.get("/reviews")
     def list_reviews(
@@ -1321,16 +1440,39 @@ def create_app(
                     out[f.stem] = payload
         return out
 
+    @app.post("/auth/ws-ticket")
+    async def issue_ws_ticket(
+        payload: dict[str, Any],
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        import secrets
+
+        audience = str(payload.get("audience", "staff"))
+        if audience not in ("staff", "citizen"):
+            raise HTTPException(status_code=422, detail="audience must be 'staff' or 'citizen'.")
+        ticket = secrets.token_urlsafe(24)
+        key = f"cityops:ws_ticket:{ticket}"
+        record = json.dumps({"sub": user["sub"], "role": user.get("role"), "audience": audience})
+        await redis_async_client.set(key, record, ex=30)
+        return {"ticket": ticket, "expires_in": 30, "audience": audience}
+
     @app.websocket("/ws/live")
     async def websocket_live(ws: WebSocket) -> None:
-        token = ws.query_params.get("token")
-        if not token:
-            await ws.close(code=1008, reason="Authentication required")
+        # R3 1.6: Reject JWTs in the query string; require a one-time Redis ticket.
+        if ws.query_params.get("token"):
+            await ws.close(code=1008, reason="JWT in query string is not allowed")
             return
-        try:
-            decode_token(token)
-        except HTTPException:
-            await ws.close(code=1008, reason="Invalid or expired token")
+        ticket = ws.query_params.get("ticket")
+        if not ticket:
+            await ws.close(code=1008, reason="WebSocket ticket required")
+            return
+        raw = await redis_async_client.getdel(f"cityops:ws_ticket:{ticket}")
+        if not raw:
+            await ws.close(code=1008, reason="Invalid, expired, or reused ticket")
+            return
+        meta = json.loads(raw)
+        if meta.get("audience") != "staff":
+            await ws.close(code=1008, reason="Ticket audience mismatch")
             return
         await ws_manager.connect(ws)
         try:

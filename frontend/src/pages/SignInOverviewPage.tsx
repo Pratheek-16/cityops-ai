@@ -1,44 +1,19 @@
 import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ArrowRight, User } from "lucide-react";
+import { ArrowRight, KeyRound } from "lucide-react";
 import { apiFetch, setAuth } from "../api";
 
-const DEMO_ROLES = [
-  {
-    key: "admin",
-    label: "Admin (A. Rao) — Full access & import",
-    email: "admin@cityops.local",
-    password: "admin-dev-password",
-  },
-  {
-    key: "operator",
-    label: "Operator — Review queue & briefings",
-    email: "operator@cityops.local",
-    password: "operator-dev-password",
-  },
-  {
-    key: "officer",
-    label: "Officer — Department queues & SLA",
-    email: "officer@cityops.local",
-    password: "officer-dev-password",
-  },
-  {
-    key: "viewer",
-    label: "Viewer — Read-only dashboard",
-    email: "viewer@cityops.local",
-    password: "viewer-dev-password",
-  },
-];
+const SHOW_DEMO_HINT = import.meta.env.VITE_SHOW_DEMO_HINT === "true";
 
 export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void }) {
   const navigate = useNavigate();
-  const [selectedKey, setSelectedKey] = useState("admin");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
-    const acc = DEMO_ROLES.find((r) => r.key === selectedKey) || DEMO_ROLES[0];
     setError("");
     setLoading(true);
     try {
@@ -46,7 +21,7 @@ export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void
         "/auth/login",
         {
           method: "POST",
-          body: JSON.stringify({ email: acc.email, password: acc.password }),
+          body: JSON.stringify({ email, password }),
         }
       );
       setAuth(res.access_token, res.role, res.email);
@@ -143,35 +118,44 @@ export function SignInOverviewPage({ onAuthChange }: { onAuthChange?: () => void
             Normalize multilingual reports, group heuristic duplicates, cite municipal policy evidence, and route flagged cases to human review.
           </p>
 
-          {/* Pill JWT Role / Sign-In Bar */}
+          {/* Pill JWT Sign-In Bar */}
           <form
             onSubmit={handleSignIn}
-            className="w-full max-w-lg mt-1 rounded-full bg-light-surface border border-light-outline-variant p-1 flex items-center gap-2 shadow-sm"
+            className="w-full max-w-xl mt-1 rounded-full bg-light-surface border border-light-outline-variant p-1 flex flex-wrap sm:flex-nowrap items-center gap-2 shadow-sm"
           >
-            <User className="w-4 h-4 text-light-outline ml-3 shrink-0" />
-            <label htmlFor="demo-role-select" className="sr-only">
-              Select demo account role
-            </label>
-            <select
-              id="demo-role-select"
-              value={selectedKey}
-              onChange={(e) => setSelectedKey(e.target.value)}
-              className="flex-1 min-w-0 border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
-            >
-              {DEMO_ROLES.map((r) => (
-                <option key={r.key} value={r.key}>
-                  {r.label}
-                </option>
-              ))}
-            </select>
+            <KeyRound className="w-4 h-4 text-light-outline ml-3 shrink-0" />
+            <input
+              type="email"
+              placeholder="Staff email"
+              aria-label="Staff email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+              className="flex-1 min-w-[140px] border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
+            />
+            <input
+              type="password"
+              placeholder="Password"
+              aria-label="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              className="flex-1 min-w-[120px] border-0 bg-transparent text-xs text-light-on-surface focus:outline-none focus:ring-0 py-1.5"
+            />
             <button
               type="submit"
               disabled={loading}
               className="rounded-full bg-light-primary text-light-on-primary px-4 py-2 text-xs font-semibold hover:bg-light-secondary transition shrink-0 disabled:opacity-60"
             >
-              {loading ? "Signing in..." : "Sign In & Enter"}
+              {loading ? "Signing in..." : "Sign In"}
             </button>
           </form>
+
+          {SHOW_DEMO_HINT && (
+            <p className="text-[11px] text-light-on-surface-variant">
+              Demo accounts enabled on the server via <code className="font-mono">ENABLE_DEMO_USERS=true</code>.
+            </p>
+          )}
 
           {error && (
             <div className="text-xs text-p1-text bg-p1-bg border border-p1-border rounded-full px-4 py-1">

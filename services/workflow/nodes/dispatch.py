@@ -31,7 +31,10 @@ def dispatch_node(
         "dispatched_at": datetime.now(UTC).isoformat(),
     }
 
-    broker.publish(settings.kafka_topic_tickets_events, event_payload)
+    if hasattr(broker, "publish_confirmed"):
+        broker.publish_confirmed(settings.kafka_topic_tickets_events, event_payload)
+    else:
+        broker.publish(settings.kafka_topic_tickets_events, event_payload)
 
     audit.append(
         {

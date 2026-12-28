@@ -70,6 +70,13 @@ class Settings(BaseSettings):
     rate_limit_per_minute: int = 120
     login_rate_limit_per_minute: int = 20
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    trusted_proxy_ips: str = ""
+    worker_threads: int = 8
+    enable_demo_users: bool = False
+    demo_admin_password: str = ""
+    demo_operator_password: str = ""
+    demo_officer_password: str = ""
+    demo_viewer_password: str = ""
 
     # Observability
     langfuse_public_key: str = ""

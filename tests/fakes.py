@@ -121,6 +121,9 @@ class NoopDistributedLock:
 
 
 class InMemoryAsyncRedis:
+    def __init__(self) -> None:
+        self._kv: dict[str, str] = {}
+
     class PubSub:
         async def subscribe(self, channel: str) -> None:
             return None
@@ -137,6 +140,13 @@ class InMemoryAsyncRedis:
 
     async def publish(self, channel: str, message: str) -> int:
         return 1
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self._kv[key] = value
+        return True
+
+    async def getdel(self, key: str) -> str | None:
+        return self._kv.pop(key, None)
 
     async def aclose(self) -> None:
         return None
@@ -159,7 +169,7 @@ def build_test_retriever(path: Path = Path("data/policies/policies.json")):
     )
 
 
-def build_test_app(database_url: str, *, seed_data_dir: Path):
+def build_test_app(database_url: str, *, seed_data_dir: Path, seed_users: bool = True):
     from langgraph.checkpoint.memory import InMemorySaver
 
     from data.generators.seed_all import seed_database
@@ -187,6 +197,34 @@ def build_test_app(database_url: str, *, seed_data_dir: Path):
             retriever=seed_retriever,
         )
         session.commit()
+
+    def seed_test_users(db_url: str) -> None:
+        from services.api.auth import hash_password
+        from services.common.models import User
+
+        test_users = [
+            ("admin@cityops.local", "Admin", None, "admin-dev-password"),
+            ("operator@cityops.local", "Operator", None, "operator-dev-password"),
+            ("officer@cityops.local", "Department Officer", "water_sanitation", "officer-dev-password"),
+            ("viewer@cityops.local", "Viewer", None, "viewer-dev-password"),
+        ]
+        with get_session_factory(db_url)() as db:
+            for email, role, dept, pw in test_users:
+                if db.get(User, email) is None:
+                    db.add(
+                        User(
+                            email=email,
+                            role=role,
+                            department=dept,
+                            password_hash=hash_password(pw),
+                            is_active=True,
+                        )
+                    )
+            db.commit()
+
+    _ = seed_test_users
+    if seed_users:
+        seed_test_users(database_url)
 
     settings = get_settings()
     settings.internal_worker_token = "test-worker-token"
