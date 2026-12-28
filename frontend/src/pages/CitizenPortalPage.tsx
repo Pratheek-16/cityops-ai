@@ -107,8 +107,19 @@ function notificationMessage(n: CitizenNotificationItem): string {
 
 export function CitizenPortalPage() {
   const [signedIn, setSignedIn] = useState(() => Boolean(getCitizenToken()));
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authMode, setAuthMode] = useState<"login" | "register" | "reset">("login");
   const [tab, setTab] = useState<Tab>("submit");
+  const [resetCode, setResetCode] = useState("");
+  const [authMsg, setAuthMsg] = useState("");
+
+  // Per-complaint action state
+  const [commentText, setCommentText] = useState<Record<string, string>>({});
+  const [actionMsg, setActionMsg] = useState<Record<string, string>>({});
+
+  // Change password state
+  const [curPw, setCurPw] = useState("");
+  const [newPw, setNewPw] = useState("");
+  const [pwMsg, setPwMsg] = useState("");
 
   // Auth form state
   const [loginId, setLoginId] = useState("");
@@ -228,9 +239,24 @@ export function CitizenPortalPage() {
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
+    setAuthMsg("");
     setAuthLoading(true);
     try {
-      if (authMode === "register") {
+      if (authMode === "reset") {
+        const res = await citizenFetch<{ recovery_codes: string[] }>("/citizen/password-reset", {
+          method: "POST",
+          body: JSON.stringify({
+            login_id: loginId.trim(),
+            recovery_code: resetCode.trim(),
+            new_password: password,
+          }),
+        });
+        setAuthMsg("Password reset successful! Please save your new recovery codes and sign in.");
+        setRecoveryCodes(res.recovery_codes || []);
+        setSavedConfirmed(false);
+        setAuthMode("login");
+        setResetCode("");
+      } else if (authMode === "register") {
         const res = await citizenFetch<{
           access_token: string;
           login_id: string;
@@ -267,6 +293,62 @@ export function CitizenPortalPage() {
       setAuthError(err instanceof Error ? err.message : String(err));
     } finally {
       setAuthLoading(false);
+    }
+  };
+
+  const complaintAction = async (
+    id: string,
+    kind: "confirm" | "reopen" | "comment" | "withdraw",
+  ) => {
+    setActionMsg((m) => ({ ...m, [id]: "" }));
+    try {
+      if (kind === "confirm") {
+        await citizenFetch(`/citizen/complaints/${id}/confirm`, {
+          method: "POST",
+          body: JSON.stringify({ resolved: true }),
+        });
+        setActionMsg((m) => ({ ...m, [id]: "Confirmed resolved." }));
+      } else if (kind === "reopen") {
+        await citizenFetch(`/citizen/complaints/${id}/confirm`, {
+          method: "POST",
+          body: JSON.stringify({ resolved: false, comment: commentText[id] || "Not resolved yet" }),
+        });
+        setActionMsg((m) => ({ ...m, [id]: "Complaint reopened." }));
+      } else if (kind === "comment") {
+        const txt = (commentText[id] || "").trim();
+        if (!txt) return;
+        await citizenFetch(`/citizen/complaints/${id}/comments`, {
+          method: "POST",
+          body: JSON.stringify({ text: txt }),
+        });
+        setCommentText((prev) => ({ ...prev, [id]: "" }));
+        setActionMsg((m) => ({ ...m, [id]: "Comment added." }));
+      } else {
+        await citizenFetch(`/citizen/complaints/${id}/withdraw`, { method: "POST" });
+        setActionMsg((m) => ({ ...m, [id]: "Complaint withdrawn." }));
+      }
+      await loadComplaints();
+      const detail = await citizenFetch<CitizenComplaintItem>(`/citizen/complaints/${id}`);
+      setExpandedDetail((prev) => ({ ...prev, [id]: detail }));
+    } catch (err) {
+      setActionMsg((m) => ({ ...m, [id]: err instanceof Error ? err.message : String(err) }));
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwMsg("");
+    try {
+      const res = await citizenFetch<{ access_token: string }>("/citizen/change-password", {
+        method: "POST",
+        body: JSON.stringify({ current_password: curPw, new_password: newPw }),
+      });
+      setCitizenAuth(res.access_token, getCitizenMeta().loginId);
+      setCurPw("");
+      setNewPw("");
+      setPwMsg("Password updated successfully.");
+    } catch (err) {
+      setPwMsg(err instanceof Error ? err.message : String(err));
     }
   };
 
@@ -531,7 +613,27 @@ export function CitizenPortalPage() {
                 >
                   Create Account
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAuthMode("reset");
+                    setAuthError("");
+                  }}
+                  className={`flex-1 py-1.5 rounded-full text-xs font-semibold transition ${
+                    authMode === "reset"
+                      ? "bg-light-secondary text-light-on-secondary"
+                      : "text-light-on-surface-variant"
+                  }`}
+                >
+                  Reset
+                </button>
               </div>
+
+              {authMsg && (
+                <div className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                  {authMsg}
+                </div>
+              )}
 
               <form onSubmit={handleAuth} className="space-y-3">
                 <div>
@@ -547,6 +649,21 @@ export function CitizenPortalPage() {
                     required
                   />
                 </div>
+                {authMode === "reset" && (
+                  <div>
+                    <label className="block text-[11px] font-semibold text-light-on-surface-variant mb-1">
+                      One-time Recovery Code
+                    </label>
+                    <input
+                      className="input-field w-full font-mono text-xs"
+                      type="text"
+                      placeholder="ABCD-1234"
+                      value={resetCode}
+                      onChange={(e) => setResetCode(e.target.value)}
+                      required
+                    />
+                  </div>
+                )}
                 {authMode === "register" && (
                   <>
                     <div>
@@ -921,6 +1038,60 @@ export function CitizenPortalPage() {
                                 </p>
                               )}
                             </div>
+
+                            {/* Citizen follow-up actions */}
+                            <div className="pt-2 border-t border-light-outline-variant space-y-2">
+                              <div className="flex flex-wrap gap-2">
+                                <input
+                                  className="input-field text-xs py-1.5 flex-1 min-w-[180px]"
+                                  placeholder="Add a note or follow-up comment..."
+                                  value={commentText[c.id] || ""}
+                                  onChange={(e) =>
+                                    setCommentText((prev) => ({ ...prev, [c.id]: e.target.value }))
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => void complaintAction(c.id, "comment")}
+                                  className="btn-ghost text-xs"
+                                >
+                                  Comment
+                                </button>
+                                {c.incident_status === "resolved" && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => void complaintAction(c.id, "confirm")}
+                                      className="rounded-full bg-emerald-600 text-white px-3 py-1.5 text-xs font-semibold hover:bg-emerald-700"
+                                    >
+                                      Confirm resolved
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => void complaintAction(c.id, "reopen")}
+                                      className="rounded-full bg-amber-50 border border-amber-300 text-amber-800 px-3 py-1.5 text-xs font-semibold hover:bg-amber-100"
+                                    >
+                                      Still not resolved
+                                    </button>
+                                  </>
+                                )}
+                                {(!c.incident_status ||
+                                  ["open", "new", "in_review"].includes(c.incident_status)) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void complaintAction(c.id, "withdraw")}
+                                    className="rounded-full bg-red-50 border border-red-200 text-red-700 px-3 py-1.5 text-xs font-semibold hover:bg-red-100"
+                                  >
+                                    Withdraw
+                                  </button>
+                                )}
+                              </div>
+                              {actionMsg[c.id] && (
+                                <div className="text-[11px] font-medium text-light-primary">
+                                  {actionMsg[c.id]}
+                                </div>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
@@ -1009,6 +1180,30 @@ export function CitizenPortalPage() {
                     <Download className="w-3.5 h-3.5" />
                     Export My Data (JSON)
                   </button>
+                  <form onSubmit={handleChangePassword} className="pt-3 border-t border-light-outline-variant space-y-2">
+                    <div className="text-xs font-semibold text-light-on-surface">Change password</div>
+                    <input
+                      type="password"
+                      className="input-field w-full text-xs"
+                      placeholder="Current password"
+                      value={curPw}
+                      onChange={(e) => setCurPw(e.target.value)}
+                      required
+                    />
+                    <input
+                      type="password"
+                      minLength={10}
+                      className="input-field w-full text-xs"
+                      placeholder="New password (min 10)"
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      required
+                    />
+                    <button type="submit" className="btn-primary text-xs px-4 py-1.5">
+                      Update password
+                    </button>
+                    {pwMsg && <div className="text-[11px] text-light-primary">{pwMsg}</div>}
+                  </form>
                 </div>
 
                 <div className="bg-light-surface border border-p1-border rounded-2xl p-5 space-y-3">

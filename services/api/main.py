@@ -2027,6 +2027,117 @@ def create_app(
             "created_at": citizen.created_at.isoformat() if citizen.created_at else None,
         }
 
+    @app.patch("/citizen/me")
+    def citizen_update_me(
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        if "display_name" in payload:
+            name = payload.get("display_name")
+            citizen.display_name = str(name).strip()[:120] if name is not None else None
+        if "preferred_language" in payload:
+            lang = str(payload.get("preferred_language", "en")).strip().lower()
+            if lang not in {"en", "te", "hi"}:
+                raise HTTPException(
+                    status_code=422, detail="preferred_language must be en, te, or hi."
+                )
+            citizen.preferred_language = lang
+        db.commit()
+        return {
+            "id": citizen.id,
+            "login_id": citizen.login_id,
+            "display_name": citizen.display_name,
+            "preferred_language": citizen.preferred_language,
+        }
+
+    @app.post("/citizen/change-password")
+    def citizen_change_password(
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        current_pw = str(payload.get("current_password", ""))
+        new_pw = str(payload.get("new_password", ""))
+        if not verify_password(current_pw, citizen.password_hash):
+            raise HTTPException(status_code=401, detail="Current password is incorrect.")
+        if len(new_pw) < 10:
+            raise HTTPException(status_code=422, detail="New password must be at least 10 characters.")
+        citizen.password_hash = hash_password(new_pw)
+        citizen.token_version = int(citizen.token_version or 1) + 1
+        db.commit()
+        token = create_citizen_token(citizen.id, citizen.login_id, citizen.token_version)
+        return {"status": "password_changed", "access_token": token, "token_type": "bearer"}
+
+    @app.post("/citizen/recovery-codes/regenerate")
+    def citizen_regenerate_recovery_codes(
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        password = str(payload.get("password", ""))
+        if not verify_password(password, citizen.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid password.")
+        db.query(CitizenRecoveryCode).filter(
+            CitizenRecoveryCode.citizen_id == citizen.id
+        ).delete()
+        raw_codes = generate_recovery_codes(8)
+        for code in raw_codes:
+            db.add(
+                CitizenRecoveryCode(
+                    citizen_id=citizen.id,
+                    code_hash=hash_password(code),
+                )
+            )
+        db.commit()
+        return {"recovery_codes": raw_codes}
+
+    @app.post("/citizen/password-reset")
+    def citizen_password_reset(
+        payload: dict[str, Any],
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        login_id = str(payload.get("login_id", "")).strip().lower()
+        recovery_code = str(payload.get("recovery_code", "")).strip().upper()
+        new_pw = str(payload.get("new_password", ""))
+        generic_err = "Invalid login or recovery code."
+        if len(new_pw) < 10:
+            raise HTTPException(status_code=422, detail="New password must be at least 10 characters.")
+        citizen = db.query(Citizen).filter(Citizen.login_id == login_id).first()
+        if citizen is None or not citizen.is_active:
+            raise HTTPException(status_code=401, detail=generic_err)
+        unused_codes = (
+            db.query(CitizenRecoveryCode)
+            .filter(
+                CitizenRecoveryCode.citizen_id == citizen.id,
+                CitizenRecoveryCode.used_at.is_(None),
+            )
+            .all()
+        )
+        matched: CitizenRecoveryCode | None = None
+        for row in unused_codes:
+            if verify_password(recovery_code, row.code_hash):
+                matched = row
+                break
+        if matched is None:
+            raise HTTPException(status_code=401, detail=generic_err)
+        matched.used_at = datetime.now(UTC).replace(tzinfo=None)
+        db.flush()
+        citizen.password_hash = hash_password(new_pw)
+        citizen.failed_login_count = 0
+        citizen.locked_until = None
+        citizen.token_version = int(citizen.token_version or 1) + 1
+        # Issue fresh recovery codes and invalidate old unused ones
+        db.query(CitizenRecoveryCode).filter(
+            CitizenRecoveryCode.citizen_id == citizen.id,
+            CitizenRecoveryCode.used_at.is_(None),
+        ).delete()
+        new_codes = generate_recovery_codes(8)
+        for code in new_codes:
+            db.add(CitizenRecoveryCode(citizen_id=citizen.id, code_hash=hash_password(code)))
+        db.commit()
+        return {"status": "password_reset", "recovery_codes": new_codes}
+
     @app.post("/citizen/complaints", status_code=202)
     def citizen_create_complaint(
         payload: dict[str, Any],
@@ -2257,6 +2368,194 @@ def create_app(
         if row is None:
             raise HTTPException(status_code=404, detail="Complaint not found")
         return _enrich_citizen_complaint(db, row, include_detail=True)
+
+    @app.post("/citizen/complaints/{complaint_id}/confirm")
+    def citizen_confirm_complaint(
+        complaint_id: str,
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        row = (
+            db.query(CitizenComplaint)
+            .filter(
+                CitizenComplaint.id == complaint_id,
+                CitizenComplaint.citizen_id == citizen.id,
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Complaint not found")
+        if not row.ticket_id:
+            raise HTTPException(status_code=409, detail="Complaint has not been processed yet.")
+        ticket = db.query(Ticket).filter(Ticket.ticket_id == row.ticket_id).first()
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Linked ticket not found.")
+        inc = db.query(Incident).filter(Incident.incident_id == ticket.incident_id).first()
+        if inc is None:
+            raise HTTPException(status_code=404, detail="Linked incident not found.")
+        resolved = bool(payload.get("resolved", True))
+        comment = str(payload.get("comment", "")).strip()[:1000] or None
+        if resolved:
+            if inc.status == "resolved":
+                _transition_incident(
+                    db,
+                    inc,
+                    to_status="closed",
+                    actor=f"citizen:{citizen.id[:8]}",
+                    event_type="citizen_confirmed_closed",
+                    note=comment or "Citizen confirmed issue resolved.",
+                )
+            else:
+                db.add(
+                    IncidentEvent(
+                        incident_id=inc.incident_id,
+                        event_type="citizen_confirmed",
+                        actor=f"citizen:{citizen.id[:8]}",
+                        from_status=inc.status,
+                        to_status=inc.status,
+                        note=comment or "Citizen confirmed resolution.",
+                    )
+                )
+        else:
+            _transition_incident(
+                db,
+                inc,
+                to_status="reopened",
+                actor=f"citizen:{citizen.id[:8]}",
+                event_type="citizen_reopened",
+                note=comment or "Citizen reported issue is not resolved.",
+            )
+        db.commit()
+        return {"status": "ok", "incident_status": inc.status, "stage": _citizen_stage(inc.status)}
+
+    @app.post("/citizen/complaints/{complaint_id}/comments")
+    def citizen_add_comment(
+        complaint_id: str,
+        payload: dict[str, Any],
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        text_val = str(payload.get("text", "")).strip()
+        if not text_val or len(text_val) > 1000:
+            raise HTTPException(status_code=422, detail="Comment must be 1-1000 characters.")
+        row = (
+            db.query(CitizenComplaint)
+            .filter(
+                CitizenComplaint.id == complaint_id,
+                CitizenComplaint.citizen_id == citizen.id,
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Complaint not found")
+        if not row.ticket_id:
+            raise HTTPException(status_code=409, detail="Complaint is still queued; please wait.")
+        ticket = db.query(Ticket).filter(Ticket.ticket_id == row.ticket_id).first()
+        if ticket is None:
+            raise HTTPException(status_code=404, detail="Linked ticket not found.")
+        inc = db.query(Incident).filter(Incident.incident_id == ticket.incident_id).first()
+        if inc is None:
+            raise HTTPException(status_code=404, detail="Linked incident not found.")
+        db.add(
+            IncidentEvent(
+                incident_id=inc.incident_id,
+                event_type="citizen_comment",
+                actor=f"citizen:{citizen.id[:8]}",
+                from_status=inc.status,
+                to_status=inc.status,
+                note=text_val,
+            )
+        )
+        db.commit()
+        return {"status": "comment_added"}
+
+    @app.post("/citizen/complaints/{complaint_id}/withdraw")
+    def citizen_withdraw_complaint(
+        complaint_id: str,
+        citizen: Citizen = Depends(_active_citizen),
+        db: Session = Depends(get_db),
+    ) -> dict[str, Any]:
+        row = (
+            db.query(CitizenComplaint)
+            .filter(
+                CitizenComplaint.id == complaint_id,
+                CitizenComplaint.citizen_id == citizen.id,
+            )
+            .first()
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Complaint not found")
+        if row.ticket_id:
+            ticket = db.query(Ticket).filter(Ticket.ticket_id == row.ticket_id).first()
+            if ticket is not None:
+                inc = db.query(Incident).filter(Incident.incident_id == ticket.incident_id).first()
+                if inc is not None and inc.status in {
+                    "dispatched",
+                    "assigned",
+                    "in_progress",
+                    "resolved",
+                    "closed",
+                }:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Cannot withdraw a complaint after it has been dispatched.",
+                    )
+                ticket.status = "withdrawn"
+                if inc is not None:
+                    db.add(
+                        IncidentEvent(
+                            incident_id=inc.incident_id,
+                            event_type="complaint_withdrawn",
+                            actor=f"citizen:{citizen.id[:8]}",
+                            from_status=inc.status,
+                            to_status=inc.status,
+                            note=f"Complaint {row.tracking_code} withdrawn by citizen.",
+                        )
+                    )
+        row.status = "withdrawn"
+        db.add(
+            CitizenNotification(
+                citizen_id=citizen.id,
+                ticket_id=row.ticket_id,
+                source_event_id=f"withdrawn:{row.id}",
+                type="complaint_withdrawn",
+                params={"tracking_code": row.tracking_code, "stage": "Withdrawn"},
+            )
+        )
+        db.commit()
+        return {"status": "withdrawn"}
+
+    @app.post("/citizen/ws-ticket")
+    async def citizen_ws_ticket(citizen: Citizen = Depends(_active_citizen)) -> dict[str, Any]:
+        import secrets
+
+        ticket = secrets.token_urlsafe(24)
+        key = f"cityops:ws_ticket:{ticket}"
+        record = json.dumps({"sub": citizen.id, "audience": "citizen"})
+        await redis_async_client.set(key, record, ex=30)
+        return {"ticket": ticket, "expires_in": 30, "audience": "citizen"}
+
+    @app.websocket("/ws/citizen")
+    async def ws_citizen(ws: WebSocket) -> None:
+        ticket = ws.query_params.get("ticket")
+        if not ticket:
+            await ws.close(code=1008, reason="Missing WebSocket ticket")
+            return
+        raw = await redis_async_client.getdel(f"cityops:ws_ticket:{ticket}")
+        if not raw:
+            await ws.close(code=1008, reason="Invalid, expired, or reused ticket")
+            return
+        meta = json.loads(raw)
+        if meta.get("audience") != "citizen":
+            await ws.close(code=1008, reason="Wrong ticket audience")
+            return
+        await ws.accept()
+        try:
+            while True:
+                await ws.receive_text()
+        except WebSocketDisconnect:
+            return
 
     @app.get("/citizen/notifications")
     def citizen_list_notifications(

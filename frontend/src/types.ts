@@ -60,4 +60,6 @@ export interface ReviewItem {
   priority: string;
   priority_reasons: string[];
   cited_policy: PolicyCitation | null;
+  pending_merge_of?: string | null;
+  merge_similarity?: number | null;
 }

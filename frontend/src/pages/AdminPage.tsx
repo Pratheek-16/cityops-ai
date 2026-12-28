@@ -1,6 +1,36 @@
 import { useEffect, useState } from "react";
-import { BookOpen, CheckCircle2, Eye, EyeOff, KeyRound, Shield, UploadCloud } from "lucide-react";
+import {
+  BookOpen,
+  CheckCircle2,
+  Download,
+  Eye,
+  EyeOff,
+  FileText,
+  KeyRound,
+  Shield,
+  UploadCloud,
+  Users,
+} from "lucide-react";
 import { apiFetch, getAuthMeta, getToken, setAuth } from "../api";
+
+interface StaffUserItem {
+  email: string;
+  full_name: string | null;
+  role: string;
+  department: string | null;
+  is_active: boolean;
+  pending_approval: boolean;
+  created_at: string | null;
+}
+
+interface AuditEventItem {
+  id: string;
+  actor: string;
+  action: string;
+  target_type: string;
+  target_id: string | null;
+  created_at: string | null;
+}
 
 interface PolicyItem {
   policy_id: string;
@@ -35,6 +65,14 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
   const [showPass, setShowPass] = useState(false);
   const [policies, setPolicies] = useState<PolicyItem[]>([]);
   const [pendingUsers, setPendingUsers] = useState<PendingUserItem[]>([]);
+  const [users, setUsers] = useState<StaffUserItem[]>([]);
+  const [auditEvents, setAuditEvents] = useState<AuditEventItem[]>([]);
+  const [newUser, setNewUser] = useState({
+    email: "",
+    role: "Operator",
+    department: "",
+    password: "",
+  });
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
 
@@ -57,10 +95,80 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
     apiFetch<PendingUserItem[]>("/admin/users/pending").then(setPendingUsers).catch(() => setPendingUsers([]));
   };
 
+  const loadUsers = () => {
+    apiFetch<StaffUserItem[]>("/admin/users").then(setUsers).catch(() => setUsers([]));
+  };
+
+  const loadAudit = () => {
+    apiFetch<AuditEventItem[]>("/admin/audit").then(setAuditEvents).catch(() => setAuditEvents([]));
+  };
+
   useEffect(() => {
     loadPolicies();
     loadPendingUsers();
+    loadUsers();
+    loadAudit();
   }, []);
+
+  const createStaffUser = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr("");
+    setMsg("");
+    try {
+      await apiFetch("/admin/users", {
+        method: "POST",
+        body: JSON.stringify({
+          email: newUser.email.trim(),
+          role: newUser.role,
+          department: newUser.department.trim() || undefined,
+          password: newUser.password,
+        }),
+      });
+      setMsg(`Created user ${newUser.email.trim()} (${newUser.role}).`);
+      setNewUser({ email: "", role: "Operator", department: "", password: "" });
+      loadUsers();
+      loadAudit();
+    } catch (e2) {
+      setErr(String(e2));
+    }
+  };
+
+  const toggleUserActive = async (targetEmail: string, nextActive: boolean) => {
+    setErr("");
+    setMsg("");
+    try {
+      await apiFetch(`/admin/users/${encodeURIComponent(targetEmail)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_active: nextActive }),
+      });
+      setMsg(`${targetEmail} ${nextActive ? "reactivated" : "deactivated"}.`);
+      loadUsers();
+      loadAudit();
+    } catch (e2) {
+      setErr(String(e2));
+    }
+  };
+
+  const exportAuditCsv = async () => {
+    setErr("");
+    try {
+      const token = getToken();
+      const base = import.meta.env.VITE_API_BASE || "/api";
+      const res = await fetch(`${base}/admin/audit/export`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "cityops-audit.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (e2) {
+      setErr(String(e2));
+    }
+  };
 
   const decidePendingUser = async (targetEmail: string, action: "approve" | "reject") => {
     setErr("");
@@ -269,6 +377,138 @@ export function AdminPage({ onAuthChange }: { onAuthChange?: () => void }) {
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* Staff User Management (Admin only) */}
+      {authInfo.signedIn && authInfo.role === "Admin" && (
+        <div className="civic-card p-5 space-y-4 text-xs">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-light-primary" />
+            <div className="font-semibold text-sm text-light-on-surface">
+              Staff user management ({users.length})
+            </div>
+          </div>
+
+          <form onSubmit={createStaffUser} className="grid sm:grid-cols-4 gap-2.5">
+            <input
+              className="input-field"
+              type="email"
+              placeholder="new.user@city.gov"
+              value={newUser.email}
+              onChange={(e) => setNewUser({ ...newUser, email: e.target.value })}
+              required
+            />
+            <select
+              className="input-field"
+              value={newUser.role}
+              onChange={(e) => setNewUser({ ...newUser, role: e.target.value })}
+            >
+              <option value="Operator">Operator</option>
+              <option value="Department Officer">Department Officer</option>
+              <option value="Viewer">Viewer</option>
+              <option value="Admin">Admin</option>
+            </select>
+            <input
+              className="input-field"
+              type="password"
+              minLength={12}
+              placeholder="Password (min 12)"
+              value={newUser.password}
+              onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
+              required
+            />
+            <button type="submit" className="btn-primary justify-center py-2 text-xs">
+              Create user
+            </button>
+          </form>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-light-outline-variant text-[11px] text-light-on-surface-variant">
+                  <th className="py-2 pr-3">Email</th>
+                  <th className="py-2 pr-3">Role</th>
+                  <th className="py-2 pr-3">Department</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2">Action</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-light-outline-variant">
+                {users.map((u) => (
+                  <tr key={u.email}>
+                    <td className="py-2 pr-3 font-mono">{u.email}</td>
+                    <td className="py-2 pr-3">{u.role}</td>
+                    <td className="py-2 pr-3 text-light-on-surface-variant">
+                      {u.department || "—"}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                          u.pending_approval
+                            ? "bg-amber-50 text-amber-700"
+                            : u.is_active
+                              ? "bg-emerald-50 text-emerald-700"
+                              : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {u.pending_approval ? "Pending" : u.is_active ? "Active" : "Inactive"}
+                      </span>
+                    </td>
+                    <td className="py-2">
+                      {!u.pending_approval && u.email !== authInfo.email && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleUserActive(u.email, !u.is_active)}
+                          className="text-[11px] font-semibold text-light-primary hover:underline"
+                        >
+                          {u.is_active ? "Deactivate" : "Reactivate"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Audit Trail (Admin only) */}
+      {authInfo.signedIn && authInfo.role === "Admin" && (
+        <div className="civic-card p-5 space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileText className="w-4 h-4 text-light-primary" />
+              <div className="font-semibold text-sm text-light-on-surface">
+                Audit trail ({auditEvents.length} recent)
+              </div>
+            </div>
+            <button type="button" onClick={() => void exportAuditCsv()} className="btn-ghost text-xs">
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
+          {auditEvents.length === 0 ? (
+            <p className="text-light-on-surface-variant">No audit events recorded yet.</p>
+          ) : (
+            <div className="max-h-64 overflow-y-auto divide-y divide-light-outline-variant">
+              {auditEvents.slice(0, 40).map((ev) => (
+                <div key={ev.id} className="py-2 flex flex-wrap justify-between gap-2">
+                  <div>
+                    <span className="font-semibold text-light-on-surface">{ev.action}</span>{" "}
+                    <span className="text-light-on-surface-variant">
+                      by <span className="font-mono">{ev.actor}</span> on {ev.target_type}
+                      {ev.target_id ? ` (${ev.target_id})` : ""}
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-light-on-surface-variant font-mono">
+                    {ev.created_at ? new Date(ev.created_at).toLocaleString() : ""}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

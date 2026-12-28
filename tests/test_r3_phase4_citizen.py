@@ -144,6 +144,60 @@ def test_4_1_4_2_4_6_4_7_citizen_account_isolation_and_lifecycle(tmp_path: Path)
             notifs_assign = await client.get("/citizen/notifications", headers=cit_a_h)
             assert any(n["type"] == "assigned" for n in notifs_assign.json())
 
+            # Citizen can add a follow-up comment and request a citizen WS ticket
+            cmt = await client.post(
+                f"/citizen/complaints/{cid}/comments",
+                json={"text": "Water is now entering the ground floor shops."},
+                headers=cit_a_h,
+            )
+            assert cmt.status_code == 200, cmt.text
+
+            ws_t = await client.post("/citizen/ws-ticket", headers=cit_a_h)
+            assert ws_t.status_code == 200, ws_t.text
+            assert ws_t.json()["audience"] == "citizen"
+
+            # Cannot withdraw after dispatch (409)
+            w_bad = await client.post(f"/citizen/complaints/{cid}/withdraw", headers=cit_a_h)
+            assert w_bad.status_code == 409
+
+            # Staff starts & resolves -> citizen confirms -> incident closes
+            await client.post(f"/incidents/{inc_id}/start", headers=admin_h)
+            await client.post(
+                f"/incidents/{inc_id}/resolve",
+                json={"note": "Pipe replaced"},
+                headers=admin_h,
+            )
+            conf = await client.post(
+                f"/citizen/complaints/{cid}/confirm",
+                json={"resolved": True, "comment": "Fixed, thanks!"},
+                headers=cit_a_h,
+            )
+            assert conf.status_code == 200, conf.text
+            assert conf.json()["incident_status"] == "closed"
+
+            # Password reset with a one-time recovery code works and issues fresh codes
+            reset_code = body_a["recovery_codes"][0]
+            rst = await client.post(
+                "/citizen/password-reset",
+                json={
+                    "login_id": "citizen.a@example.test",
+                    "recovery_code": reset_code,
+                    "new_password": "NewStrongCitizenPassword789!",
+                },
+            )
+            assert rst.status_code == 200, rst.text
+            assert len(rst.json()["recovery_codes"]) == 8
+            # Re-login with new password
+            login_new = await client.post(
+                "/citizen/login",
+                json={
+                    "login_id": "citizen.a@example.test",
+                    "password": "NewStrongCitizenPassword789!",
+                },
+            )
+            assert login_new.status_code == 200, login_new.text
+            cit_a_h = {"Authorization": f"Bearer {login_new.json()['access_token']}"}
+
             # Unread count includes notifications, mark all read clears them
             unread = await client.get("/citizen/notifications/unread-count", headers=cit_a_h)
             assert unread.status_code == 200
@@ -166,7 +220,7 @@ def test_4_1_4_2_4_6_4_7_citizen_account_isolation_and_lifecycle(tmp_path: Path)
             d_ok = await client.request(
                 "DELETE",
                 "/citizen/me",
-                json={"password": "StrongCitizenPassword123!"},
+                json={"password": "NewStrongCitizenPassword789!"},
                 headers=cit_a_h,
             )
             assert d_ok.status_code == 200

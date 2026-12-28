@@ -29,7 +29,10 @@ export function ReviewQueuePage({ onAuthChange }: { onAuthChange?: () => void })
     load();
   }, []);
 
-  const act = async (ticketId: string, decision: "approved" | "edited" | "rejected") => {
+  const act = async (
+    ticketId: string,
+    decision: "approved" | "edited" | "rejected" | "merge" | "keep_separate",
+  ) => {
     setErrorMsg("");
     setStatusMsg("");
     try {
@@ -37,11 +40,17 @@ export function ReviewQueuePage({ onAuthChange }: { onAuthChange?: () => void })
         method: "POST",
         body: JSON.stringify({ decision }),
       });
-      setStatusMsg(`Ticket ${ticketId.slice(0, 8)}… marked as ${decision}.`);
+      setStatusMsg(`Ticket ${ticketId.slice(0, 8)}… marked as ${decision.replace("_", " ")}.`);
       load();
       onAuthChange?.();
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      if (msg.includes("409")) {
+        setErrorMsg("Conflict: this ticket was already decided or modified by another operator. Refreshing list.");
+        load();
+      } else {
+        setErrorMsg(msg);
+      }
     }
   };
 
@@ -159,6 +168,32 @@ export function ReviewQueuePage({ onAuthChange }: { onAuthChange?: () => void })
                       {r}
                     </span>
                   ))}
+                </div>
+              )}
+
+              {item.pending_merge_of && (
+                <div className="text-xs bg-amber-50 border border-amber-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-amber-900">
+                    <strong>Possible duplicate (gray zone):</strong> candidate incident{" "}
+                    <span className="font-mono">{item.pending_merge_of.slice(0, 8)}…</span>
+                    {typeof item.merge_similarity === "number"
+                      ? ` (similarity ${(item.merge_similarity * 100).toFixed(0)}%)`
+                      : ""}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => act(item.ticket_id, "merge")}
+                      className="px-3 py-1.5 rounded-full bg-light-primary text-white font-semibold text-[11px] hover:opacity-90"
+                    >
+                      Merge
+                    </button>
+                    <button
+                      onClick={() => act(item.ticket_id, "keep_separate")}
+                      className="px-3 py-1.5 rounded-full bg-light-surface border border-amber-300 text-amber-900 font-semibold text-[11px] hover:bg-amber-100"
+                    >
+                      Keep separate
+                    </button>
+                  </div>
                 </div>
               )}
 
