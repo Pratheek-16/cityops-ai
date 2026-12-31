@@ -39,6 +39,9 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
                 )
             ).json()["access_token"]
             viewer_headers = {"Authorization": f"Bearer {viewer_tok}"}
+            initial_analytics = (
+                await client.get("/analytics/summary", headers=viewer_headers)
+            ).json()
             assert len((await client.get("/geo/wards", headers=viewer_headers)).json()["features"]) == 12
             assert len((await client.get("/geo/sensitive-places", headers=viewer_headers)).json()) == 15
             assert len((await client.get("/sensors", headers=viewer_headers)).json()) == 60
@@ -69,6 +72,24 @@ def test_api_rbac_and_end_to_end_flow(tmp_path: Path) -> None:
             assert body["interrupted"] is True
             ticket_id = body["ticket_id"]
             incident_id = body["incident_id"]
+
+            analytics = (
+                await client.get("/analytics/summary", headers=viewer_headers)
+            ).json()
+            assert analytics["ticket_count"] == initial_analytics["ticket_count"] + 1
+            assert analytics["incident_count"] == initial_analytics["incident_count"] + 1
+            assert analytics["pending_reviews"] == initial_analytics["pending_reviews"] + 1
+            assert (
+                analytics["unresolved_incidents"]
+                == initial_analytics["unresolved_incidents"] + 1
+            )
+            assert analytics["p1_incidents"] == initial_analytics["p1_incidents"] + 1
+            assert sum(item["tickets"] for item in analytics["daily_activity"]) == (
+                sum(item["tickets"] for item in initial_analytics["daily_activity"]) + 1
+            )
+            assert sum(item["incidents"] for item in analytics["daily_activity"]) == (
+                sum(item["incidents"] for item in initial_analytics["daily_activity"]) + 1
+            )
 
             retried = await client.post(
                 "/internal/complaints/process",

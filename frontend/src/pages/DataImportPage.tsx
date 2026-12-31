@@ -130,6 +130,7 @@ export function DataImportPage() {
     try {
       const form = uploadForm();
       form.append("mapping_json", JSON.stringify(preview.mapping));
+      form.append("confirm", "true");
       const data = await apiFetch<ImportResult>("/imports/complaints/replace", {
         method: "POST",
         body: form,
